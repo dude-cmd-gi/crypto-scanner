@@ -129,13 +129,15 @@ def send_tg_photo(buf, caption):
     r.raise_for_status()
 
 def run_once():
+    is_morning_msk = datetime.now(timezone.utc).hour == 6  # 09:00 МСК (запуск в 06:05 UTC)
     perf, daily_map = {}, {}
     for s in SYMBOLS:
         d = get_klines(s, "1d", 1000)
         daily_map[s] = d
         perf[s] = (d[-1]["close"] - d[-8]["close"]) / d[-8]["close"] * 100
     btc7 = perf["BTC_USDT"]
-    summary = ["<b>Облачная сводка сканера</b>"]
+    header = "<b>☀️ Утренняя сводка (09:00 МСК)</b>" if is_morning_msk else "<b>Облачная сводка сканера</b>"
+    summary = [header]
     calls = 0
     for s in SYMBOLS:
         c4h = get_klines(s, "4h", 60)
@@ -157,9 +159,9 @@ def run_once():
             st = f"{stop:.2f}" if stop else "—"
             cap = f"<b>{call} | {name}</b>\nЦена: <code>{price:.2f}</code> | Стоп: <code>{st}</code>\n• 4H: {tdesc}\n• Сезонка (10д): {sdir} ({sval:+.2f}%)\n• Сила к BTC (7д): {rs:+.2f}%\n• Funding: {fund:+.4f}%"
             send_tg_photo(make_single_chart(daily_map[s], name), cap)
-    if FORCE_SUMMARY:
+    if FORCE_SUMMARY or is_morning_msk:
         if calls == 0:
-            summary.append("\nСильных коллов сейчас нет — проверка прошла успешно.")
+            summary.append("\nСильных коллов в этот час нет — сканер продолжает следить 24/7.")
         send_tg_photo(make_grid_chart(daily_map), "\n".join(summary))
 
 if __name__ == "__main__":
