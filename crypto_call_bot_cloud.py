@@ -23,10 +23,9 @@ NEWS_FEEDS = [
     "https://news.google.com/rss/search?q=(Bitcoin+OR+crypto+OR+Federal+Reserve+OR+Nvidia)+when:6h&hl=en-US&gl=US&ceid=US:en",
 ]
 GEMINI_ENDPOINTS = [
-    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
-    "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent",
-    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent",
-    "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash-lite:generateContent",
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent",
 ]
 
 
@@ -89,7 +88,7 @@ def analyze_news_with_gemini():
         try:
             r = requests.post(ep, headers=headers, json=payload, timeout=20)
             if r.status_code != 200:
-                last_status = f"{r.status_code} ({r.text[:60]})"
+                last_status = f"{r.status_code} ({r.text[:80]})"
                 continue
             raw = r.json()["candidates"][0]["content"]["parts"][0]["text"]
             data = json.loads(raw)
