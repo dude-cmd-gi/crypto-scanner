@@ -22,6 +22,12 @@ NEWS_FEEDS = [
     "https://cointelegraph.com/rss",
     "https://news.google.com/rss/search?q=(Bitcoin+OR+crypto+OR+Federal+Reserve+OR+Nvidia)+when:6h&hl=en-US&gl=US&ceid=US:en",
 ]
+GEMINI_ENDPOINTS = [
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+    "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent",
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent",
+    "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash-lite:generateContent",
+]
 
 
 def req_with_retry(method, url, attempts=3, delay=3, **kwargs):
@@ -73,28 +79,31 @@ def analyze_news_with_gemini():
         '"summary_ru": "1 короткое предложение на русском до 120 символов о главном драйвере рынка"}. '
         "Ставь SHOCK и pause_longs/pause_shorts=true только при реально сильных событиях (ФРС, крупный взлом, регуляция, резкий обвал/памп)."
     )
-    try:
-        r = req_with_retry(
-            "POST",
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
-            headers={"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"},
-            json={
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
-            },
-            timeout=20,
-        )
-        raw = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-        data = json.loads(raw)
-        return {
-            "sentiment": str(data.get("sentiment", "NEUTRAL")).upper(),
-            "pause_longs": bool(data.get("pause_longs", False)),
-            "pause_shorts": bool(data.get("pause_shorts", False)),
-            "summary_ru": str(data.get("summary_ru", "Без выраженного драйвера"))[:140],
-        }
-    except Exception as e:
-        default["summary_ru"] = f"Ошибка ИИ-анализа новостей ({type(e).__name__})"
-        return default
+    payload = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
+    }
+    headers = {"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"}
+    last_status = "unknown"
+    for ep in GEMINI_ENDPOINTS:
+        try:
+            r = requests.post(ep, headers=headers, json=payload, timeout=20)
+            if r.status_code != 200:
+                last_status = f"{r.status_code} ({r.text[:60]})"
+                continue
+            raw = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+            data = json.loads(raw)
+            return {
+                "sentiment": str(data.get("sentiment", "NEUTRAL")).upper(),
+                "pause_longs": bool(data.get("pause_longs", False)),
+                "pause_shorts": bool(data.get("pause_shorts", False)),
+                "summary_ru": str(data.get("summary_ru", "Без выраженного драйвера"))[:140],
+            }
+        except Exception as e:
+            last_status = f"{type(e).__name__}"
+            continue
+    default["summary_ru"] = f"Ошибка ИИ-новостей: {last_status}"
+    return default
 
 
 def get_klines(contract, interval, limit=200):
