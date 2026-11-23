@@ -18,6 +18,7 @@ jobs:
       - env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           FORCE_SUMMARY: ${{ (github.event_name == 'workflow_dispatch' || github.event.schedule == '0 6 * * *') && 'true' || 'false' }}
           IS_MORNING: ${{ github.event.schedule == '0 6 * * *' && 'true' || 'false' }}
         run: python crypto_call_bot_cloud.py
