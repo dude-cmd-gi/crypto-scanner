@@ -1,5 +1,6 @@
 import io
 import os
+import time
 from datetime import datetime, timezone
 from statistics import median
 import matplotlib
@@ -10,17 +11,29 @@ import requests
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
 FORCE_SUMMARY = os.environ.get("FORCE_SUMMARY", "false").lower() == "true"
+IS_MORNING = os.environ.get("IS_MORNING", "false").lower() == "true"
 SYMBOLS = ["BTC_USDT", "ETH_USDT", "SOL_USDT", "ZEC_USDT"]
 GATE_URL = "https://api.gateio.ws/api/v4"
 
+def req_with_retry(method, url, attempts=3, delay=3, **kwargs):
+    last_err = None
+    for i in range(attempts):
+        try:
+            r = requests.request(method, url, **kwargs)
+            r.raise_for_status()
+            return r
+        except requests.RequestException as e:
+            last_err = e
+            if i < attempts - 1:
+                time.sleep(delay * (i + 1))
+    raise last_err
+
 def get_klines(contract, interval, limit=200):
-    r = requests.get(f"{GATE_URL}/futures/usdt/candlesticks", params={"contract": contract, "interval": interval, "limit": limit}, timeout=15)
-    r.raise_for_status()
+    r = req_with_retry("GET", f"{GATE_URL}/futures/usdt/candlesticks", params={"contract": contract, "interval": interval, "limit": limit}, timeout=15)
     return [{"ts": int(x["t"]), "open": float(x["o"]), "high": float(x["h"]), "low": float(x["l"]), "close": float(x["c"])} for x in r.json()]
 
 def get_funding(contract):
-    r = requests.get(f"{GATE_URL}/futures/usdt/contracts/{contract}", timeout=10)
-    r.raise_for_status()
+    r = req_with_retry("GET", f"{GATE_URL}/futures/usdt/contracts/{contract}", timeout=10)
     return float(r.json().get("funding_rate", 0.0)) * 100
 
 def calc_seasonality(daily, horizon=10):
@@ -120,23 +133,23 @@ def send_tg_photo(buf, caption):
     if not TG_BOT_TOKEN or not TG_CHAT_ID:
         print(caption)
         return
-    r = requests.post(
+    photo_bytes = buf.getvalue()
+    req_with_retry(
+        "POST",
         f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendPhoto",
         data={"chat_id": TG_CHAT_ID, "caption": caption[:1020], "parse_mode": "HTML"},
-        files={"photo": ("seasonality.png", buf.getvalue(), "image/png")},
-        timeout=20,
+        files={"photo": ("seasonality.png", photo_bytes, "image/png")},
+        timeout=25,
     )
-    r.raise_for_status()
 
 def run_once():
-    is_morning_msk = datetime.now(timezone.utc).hour == 6  # 09:00 МСК (запуск в 06:05 UTC)
     perf, daily_map = {}, {}
     for s in SYMBOLS:
         d = get_klines(s, "1d", 1000)
         daily_map[s] = d
         perf[s] = (d[-1]["close"] - d[-8]["close"]) / d[-8]["close"] * 100
     btc7 = perf["BTC_USDT"]
-    header = "<b>☀️ Утренняя сводка (09:00 МСК)</b>" if is_morning_msk else "<b>Облачная сводка сканера</b>"
+    header = "<b>☀️ Утренняя сводка (09:00 МСК)</b>" if IS_MORNING else "<b>Облачная сводка сканера</b>"
     summary = [header]
     calls = 0
     for s in SYMBOLS:
@@ -159,7 +172,7 @@ def run_once():
             st = f"{stop:.2f}" if stop else "—"
             cap = f"<b>{call} | {name}</b>\nЦена: <code>{price:.2f}</code> | Стоп: <code>{st}</code>\n• 4H: {tdesc}\n• Сезонка (10д): {sdir} ({sval:+.2f}%)\n• Сила к BTC (7д): {rs:+.2f}%\n• Funding: {fund:+.4f}%"
             send_tg_photo(make_single_chart(daily_map[s], name), cap)
-    if FORCE_SUMMARY or is_morning_msk:
+    if FORCE_SUMMARY:
         if calls == 0:
             summary.append("\nСильных коллов в этот час нет — сканер продолжает следить 24/7.")
         send_tg_photo(make_grid_chart(daily_map), "\n".join(summary))
