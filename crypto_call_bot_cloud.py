@@ -1,6 +1,8 @@
 import io
+import json
 import os
 import time
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from statistics import median
 import matplotlib
@@ -10,10 +12,17 @@ import requests
 
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 FORCE_SUMMARY = os.environ.get("FORCE_SUMMARY", "false").lower() == "true"
 IS_MORNING = os.environ.get("IS_MORNING", "false").lower() == "true"
 SYMBOLS = ["BTC_USDT", "ETH_USDT", "SOL_USDT", "ZEC_USDT"]
 GATE_URL = "https://api.gateio.ws/api/v4"
+NEWS_FEEDS = [
+    "https://www.coindesk.com/arc/outboundfeeds/rss/",
+    "https://cointelegraph.com/rss",
+    "https://news.google.com/rss/search?q=(Bitcoin+OR+crypto+OR+Federal+Reserve+OR+Nvidia)+when:6h&hl=en-US&gl=US&ceid=US:en",
+]
+
 
 def req_with_retry(method, url, attempts=3, delay=3, **kwargs):
     last_err = None
@@ -28,13 +37,75 @@ def req_with_retry(method, url, attempts=3, delay=3, **kwargs):
                 time.sleep(delay * (i + 1))
     raise last_err
 
+
+def fetch_recent_news(max_items=15):
+    headlines = []
+    headers = {"User-Agent": "CryptoNewsScanner/1.0"}
+    for url in NEWS_FEEDS:
+        try:
+            r = requests.get(url, headers=headers, timeout=10)
+            r.raise_for_status()
+            root = ET.fromstring(r.content)
+            for item in root.findall(".//item")[:6]:
+                title = (item.findtext("title") or "").strip()
+                if title and title not in headlines:
+                    headlines.append(title)
+        except Exception:
+            continue
+    return headlines[:max_items]
+
+
+def analyze_news_with_gemini():
+    default = {"sentiment": "NEUTRAL", "pause_longs": False, "pause_shorts": False, "summary_ru": "Обычный фон"}
+    if not GEMINI_API_KEY:
+        default["summary_ru"] = "Добавь GEMINI_API_KEY в GitHub Secrets для ИИ-анализа новостей"
+        return default
+    headlines = fetch_recent_news()
+    if not headlines:
+        default["summary_ru"] = "Свежих заголовков не получено"
+        return default
+    prompt = (
+        "Ты риск-аналитик крипторынка. Оцени свежие заголовки новостей за последние часы:\n"
+        + "\n".join(f"- {h}" for h in headlines)
+        + "\n\nВерни строго JSON с полями: "
+        '{"sentiment": "BULLISH"|"BEARISH"|"SHOCK"|"NEUTRAL", '
+        '"pause_longs": true|false, "pause_shorts": true|false, '
+        '"summary_ru": "1 короткое предложение на русском до 120 символов о главном драйвере рынка"}. '
+        "Ставь SHOCK и pause_longs/pause_shorts=true только при реально сильных событиях (ФРС, крупный взлом, регуляция, резкий обвал/памп)."
+    )
+    try:
+        r = req_with_retry(
+            "POST",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+            headers={"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"},
+            json={
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
+            },
+            timeout=20,
+        )
+        raw = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+        data = json.loads(raw)
+        return {
+            "sentiment": str(data.get("sentiment", "NEUTRAL")).upper(),
+            "pause_longs": bool(data.get("pause_longs", False)),
+            "pause_shorts": bool(data.get("pause_shorts", False)),
+            "summary_ru": str(data.get("summary_ru", "Без выраженного драйвера"))[:140],
+        }
+    except Exception as e:
+        default["summary_ru"] = f"Ошибка ИИ-анализа новостей ({type(e).__name__})"
+        return default
+
+
 def get_klines(contract, interval, limit=200):
     r = req_with_retry("GET", f"{GATE_URL}/futures/usdt/candlesticks", params={"contract": contract, "interval": interval, "limit": limit}, timeout=15)
     return [{"ts": int(x["t"]), "open": float(x["o"]), "high": float(x["h"]), "low": float(x["l"]), "close": float(x["c"])} for x in r.json()]
 
+
 def get_funding(contract):
     r = req_with_retry("GET", f"{GATE_URL}/futures/usdt/contracts/{contract}", timeout=10)
     return float(r.json().get("funding_rate", 0.0)) * 100
+
 
 def calc_seasonality(daily, horizon=10):
     today = datetime.now(timezone.utc)
@@ -52,6 +123,7 @@ def calc_seasonality(daily, horizon=10):
         return "NEUTRAL", 0.0
     m = median(rets)
     return ("LONG" if m >= 3.0 else "SHORT" if m <= -3.0 else "NEUTRAL"), round(m, 2)
+
 
 def compute_seasonal_curve(daily):
     today = datetime.now(timezone.utc)
@@ -76,6 +148,7 @@ def compute_seasonal_curve(daily):
             ys.append(median(doy_vals[d]))
     return xs, ys
 
+
 def style_ax(ax, xs, ys, title):
     today_doy = datetime.now(timezone.utc).timetuple().tm_yday
     ax.set_facecolor("#0f1722")
@@ -86,10 +159,11 @@ def style_ax(ax, xs, ys, title):
     ax.set_title(title, color="#e2e8f0", fontsize=10, pad=6)
     ax.grid(color="#1e293b", linewidth=0.6)
     ax.set_xticks([1, 32, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335])
-    ax.set_xticklabels(["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"], color="#94a3b8", fontsize=8)
+    ax.set_xticklabels(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], color="#94a3b8", fontsize=8)
     ax.tick_params(axis="y", colors="#94a3b8", labelsize=8)
     for sp in ax.spines.values():
         sp.set_color("#1e293b")
+
 
 def make_single_chart(daily, name):
     xs, ys = compute_seasonal_curve(daily)
@@ -100,6 +174,7 @@ def make_single_chart(daily, name):
     plt.close(fig)
     buf.seek(0)
     return buf
+
 
 def make_grid_chart(daily_map):
     fig, axes = plt.subplots(len(SYMBOLS), 1, figsize=(8, 2.7 * len(SYMBOLS)), facecolor="#0f1722")
@@ -112,6 +187,7 @@ def make_grid_chart(daily_map):
     plt.close(fig)
     buf.seek(0)
     return buf
+
 
 def detect_4h(c4h):
     last, price = c4h[-2], c4h[-1]["close"]
@@ -129,6 +205,7 @@ def detect_4h(c4h):
             return "SHORT", f"Ре-тест медвежьего имбаланса ({c3['high']:.2f}-{c1['low']:.2f})", c1["low"] * 1.015
     return None, "Нет чистого триггера на 4H", None
 
+
 def send_tg_photo(buf, caption):
     if not TG_BOT_TOKEN or not TG_CHAT_ID:
         print(caption)
@@ -142,7 +219,10 @@ def send_tg_photo(buf, caption):
         timeout=25,
     )
 
+
 def run_once():
+    news = analyze_news_with_gemini()
+    nsent, nsum = news["sentiment"], news["summary_ru"]
     perf, daily_map = {}, {}
     for s in SYMBOLS:
         d = get_klines(s, "1d", 1000)
@@ -150,7 +230,7 @@ def run_once():
         perf[s] = (d[-1]["close"] - d[-8]["close"]) / d[-8]["close"] * 100
     btc7 = perf["BTC_USDT"]
     header = "<b>☀️ Утренняя сводка (09:00 МСК)</b>" if IS_MORNING else "<b>Облачная сводка сканера</b>"
-    summary = [header]
+    summary = [header, f"📰 <b>Новости ({nsent}):</b> {nsum}"]
     calls = 0
     for s in SYMBOLS:
         c4h = get_klines(s, "4h", 60)
@@ -164,18 +244,35 @@ def run_once():
             ss += 1 if rs < -2.0 else 0
         ss += 1 if fund > 0.03 else 0
         sl += 1 if fund < -0.02 else 0
-        call = "🟢 LONG" if sl >= 3 and tdir == "LONG" else "🔴 SHORT" if ss >= 3 and tdir == "SHORT" else None
+        if nsent == "BULLISH":
+            sl += 1
+        elif nsent == "BEARISH":
+            ss += 1
+        call = None
+        if sl >= 3 and tdir == "LONG" and not news["pause_longs"]:
+            call = "🟢 LONG"
+        elif ss >= 3 and tdir == "SHORT" and not news["pause_shorts"]:
+            call = "🔴 SHORT"
         name = s.replace("_", "")
         summary.append(f"• <b>{name}</b>: <code>{price:.2f}</code> | К BTC: {rs:+.1f}% | Сезонка: {sdir} ({sval:+.1f}%)")
         if call:
             calls += 1
             st = f"{stop:.2f}" if stop else "—"
-            cap = f"<b>{call} | {name}</b>\nЦена: <code>{price:.2f}</code> | Стоп: <code>{st}</code>\n• 4H: {tdesc}\n• Сезонка (10д): {sdir} ({sval:+.2f}%)\n• Сила к BTC (7д): {rs:+.2f}%\n• Funding: {fund:+.4f}%"
+            cap = (
+                f"<b>{call} | {name}</b>\n"
+                f"Цена: <code>{price:.2f}</code> | Стоп: <code>{st}</code>\n"
+                f"• 4H: {tdesc}\n"
+                f"• Сезонка (10д): {sdir} ({sval:+.2f}%)\n"
+                f"• Сила к BTC (7д): {rs:+.2f}%\n"
+                f"• Funding: {fund:+.4f}%\n"
+                f"• Новости ({nsent}): {nsum}"
+            )
             send_tg_photo(make_single_chart(daily_map[s], name), cap)
     if FORCE_SUMMARY:
         if calls == 0:
             summary.append("\nСильных коллов в этот час нет — сканер продолжает следить 24/7.")
         send_tg_photo(make_grid_chart(daily_map), "\n".join(summary))
+
 
 if __name__ == "__main__":
     run_once()
