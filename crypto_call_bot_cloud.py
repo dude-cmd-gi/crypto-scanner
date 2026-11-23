@@ -12,6 +12,7 @@ import requests
 
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
+EXTRA_CHAT_IDS = ["5708651140"]  # Постоянные получатели (сюда можно дописывать ID друзей)
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 FORCE_SUMMARY = os.environ.get("FORCE_SUMMARY", "false").lower() == "true"
 IS_MORNING = os.environ.get("IS_MORNING", "false").lower() == "true"
@@ -41,6 +42,32 @@ def req_with_retry(method, url, attempts=3, delay=3, **kwargs):
             if i < attempts - 1:
                 time.sleep(delay * (i + 1))
     raise last_err
+
+
+def get_target_chat_ids():
+    """Собирает все ID из TG_CHAT_ID (можно через запятую), EXTRA_CHAT_IDS и свежих /start."""
+    ids = []
+    for raw in TG_CHAT_ID.split(","):
+        cid = raw.strip()
+        if cid and cid not in ids:
+            ids.append(cid)
+    for cid in EXTRA_CHAT_IDS:
+        cid = str(cid).strip()
+        if cid and cid not in ids:
+            ids.append(cid)
+    if TG_BOT_TOKEN:
+        try:
+            r = requests.get(f"https://api.telegram.org/bot{TG_BOT_TOKEN}/getUpdates", timeout=10)
+            if r.status_code == 200:
+                for upd in r.json().get("result", []):
+                    msg = upd.get("message") or upd.get("my_chat_member") or {}
+                    chat = msg.get("chat") or {}
+                    cid = str(chat.get("id", "")).strip()
+                    if cid and cid not in ids:
+                        ids.append(cid)
+        except Exception:
+            pass
+    return ids
 
 
 def fetch_recent_news(max_items=15):
@@ -214,21 +241,26 @@ def detect_4h(c4h):
     return None, "Нет чистого триггера на 4H", None
 
 
-def send_tg_photo(buf, caption):
-    if not TG_BOT_TOKEN or not TG_CHAT_ID:
+def send_tg_photo(buf, caption, chat_ids):
+    if not TG_BOT_TOKEN or not chat_ids:
         print(caption)
         return
     photo_bytes = buf.getvalue()
-    req_with_retry(
-        "POST",
-        f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendPhoto",
-        data={"chat_id": TG_CHAT_ID, "caption": caption[:1020], "parse_mode": "HTML"},
-        files={"photo": ("seasonality.png", photo_bytes, "image/png")},
-        timeout=25,
-    )
+    for cid in chat_ids:
+        try:
+            req_with_retry(
+                "POST",
+                f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendPhoto",
+                data={"chat_id": cid, "caption": caption[:1020], "parse_mode": "HTML"},
+                files={"photo": ("seasonality.png", photo_bytes, "image/png")},
+                timeout=25,
+            )
+        except Exception as e:
+            print(f"Не удалось отправить пользователю {cid}: {e}")
 
 
 def run_once():
+    chat_ids = get_target_chat_ids()
     news = analyze_news_with_gemini()
     nsent, nsum = news["sentiment"], news["summary_ru"]
     perf, daily_map = {}, {}
@@ -275,11 +307,11 @@ def run_once():
                 f"• Funding: {fund:+.4f}%\n"
                 f"• Новости ({nsent}): {nsum}"
             )
-            send_tg_photo(make_single_chart(daily_map[s], name), cap)
+            send_tg_photo(make_single_chart(daily_map[s], name), cap, chat_ids)
     if FORCE_SUMMARY:
         if calls == 0:
             summary.append("\nСильных коллов в этот час нет — сканер продолжает следить 24/7.")
-        send_tg_photo(make_grid_chart(daily_map), "\n".join(summary))
+        send_tg_photo(make_grid_chart(daily_map), "\n".join(summary), chat_ids)
 
 
 if __name__ == "__main__":
