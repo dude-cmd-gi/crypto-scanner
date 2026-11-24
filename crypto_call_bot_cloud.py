@@ -249,7 +249,7 @@ def risk_manager_review(name, direction, price, stop, c4h, tdesc, trend_1d, ema2
         return {
             "approved": True,
             "confidence": 6,
-            "bull_case": "Прошёл жёсткие количественные фильтры v2.4",
+            "bull_case": "Прошёл жёсткие количественные фильтры v2.3",
             "bear_case": f"ИИ риск-менеджер временно недоступен ({status}) — проверь график вручную",
             "verdict_ru": "Допуск по базовым фильтрам (проверь вручную)",
         }
@@ -370,7 +370,7 @@ def make_grid_chart(daily_map):
 
 
 def detect_4h(c4h):
-    """v2.4: требует подтверждения реакции на закрытой 4H-свече."""
+    """v2.3: требует подтверждения реакции на закрытой 4H-свече."""
     last = c4h[-2]
     rng = max(last["high"] - last["low"], 1e-9)
     lower_wick_ratio = (min(last["open"], last["close"]) - last["low"]) / rng
@@ -457,7 +457,7 @@ def run_once():
         )
         send_tg_text(alert_msg, chat_ids)
 
-    header = "<b>☀️ Утренняя сводка v2.4 (09:00 МСК)</b>" if IS_MORNING else "<b>Облачная сводка сканера v2.4</b>"
+    header = "<b>☀️ Утренняя сводка v2.3 (09:00 МСК)</b>" if IS_MORNING else "<b>Облачная сводка сканера v2.3</b>"
     summary = [header, f"📰 <b>Новости ({nsent}):</b> {nsum}"]
     if poly_odds:
         summary.append(f"🎯 <b>Polymarket:</b> {poly_odds[0]}")
@@ -472,15 +472,11 @@ def run_once():
         rs = perf[s] - btc7
         tdir, tkind, tdesc, stop = detect_4h(c4h)
 
-        # v2.4: на SWEEP (пере'high / пере'low) по основному 1D-тренду разрешаем вход на истощении отскока
-        exhaustion_short = (tdir == "SHORT" and tkind == "SWEEP" and trend_1d == "DOWN" and s != "BTC_USDT" and rs >= 3.0)
-        exhaustion_long = (tdir == "LONG" and tkind == "SWEEP" and trend_1d == "UP" and s != "BTC_USDT" and rs <= -3.0)
-
         sl = (2 if tdir == "LONG" else 0) + (1 if trend_1d == "UP" else 0) + (1 if sdir == "LONG" else 0)
         ss = (2 if tdir == "SHORT" else 0) + (1 if trend_1d == "DOWN" else 0) + (1 if sdir == "SHORT" else 0)
         if s != "BTC_USDT":
-            sl += 1 if (rs > 2.0 or exhaustion_long) else 0
-            ss += 1 if (rs < -2.0 or exhaustion_short) else 0
+            sl += 1 if rs > 2.0 else 0
+            ss += 1 if rs < -2.0 else 0
         ss += 1 if fund > 0.03 else 0
         sl += 1 if fund < -0.02 else 0
         if nsent == "BULLISH":
@@ -493,14 +489,14 @@ def run_once():
             and sl >= 4
             and not news["pause_longs"]
             and (trend_1d == "UP" or tkind == "SWEEP")
-            and (s == "BTC_USDT" or rs >= 0.0 or (tkind == "SWEEP" and trend_1d == "UP"))
+            and (s == "BTC_USDT" or rs >= 0.0)
         )
         allow_short = (
             tdir == "SHORT"
             and ss >= 4
             and not news["pause_shorts"]
             and (trend_1d == "DOWN" or tkind == "SWEEP")
-            and (s == "BTC_USDT" or rs <= 0.0 or (tkind == "SWEEP" and trend_1d == "DOWN"))
+            and (s == "BTC_USDT" or rs <= 0.0)
         )
         candidate = "LONG" if allow_long else "SHORT" if allow_short else None
         name = s.replace("_", "")
@@ -508,10 +504,6 @@ def run_once():
             f"• <b>{name}</b>: <code>{price:.2f}</code> | 1D: {trend_1d} | К BTC: {rs:+.1f}% | Сезонка: {sdir} ({sval:+.1f}%)"
         )
         if candidate:
-            if exhaustion_short:
-                tdesc += " [истощение отскока в 1D DOWN]"
-            elif exhaustion_long:
-                tdesc += " [истощение пролива в 1D UP]"
             review = risk_manager_review(
                 name, candidate, price, stop, c4h, tdesc, trend_1d, ema20, rs, sdir, sval, fund, nsent, nsum, poly_odds
             )
@@ -539,7 +531,7 @@ def run_once():
         if rejected_notes:
             summary.append("\n" + "\n".join(rejected_notes))
         elif calls == 0:
-            summary.append("\nСильных коллов по фильтрам v2.4 сейчас нет — сканер следит 24/7.")
+            summary.append("\nСильных коллов по фильтрам v2.3 сейчас нет — сканер следит 24/7.")
         send_tg_photo(make_grid_chart(daily_map), "\n".join(summary), chat_ids)
 
 
