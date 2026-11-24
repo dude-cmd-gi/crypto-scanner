@@ -16,6 +16,7 @@ EXTRA_CHAT_IDS = ["5708651140"]  # Постоянные получатели (м
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 FORCE_SUMMARY = os.environ.get("FORCE_SUMMARY", "false").lower() == "true"
 IS_MORNING = os.environ.get("IS_MORNING", "false").lower() == "true"
+STATE_FILE = "active_calls.json"
 SYMBOLS = ["BTC_USDT", "ETH_USDT", "SOL_USDT", "ZEC_USDT"]
 GATE_URL = "https://api.gateio.ws/api/v4"
 POLYMARKET_URL = "https://gamma-api.polymarket.com/markets"
@@ -32,6 +33,24 @@ GEMINI_ENDPOINTS = [
     "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash:generateContent",
     "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent",
 ]
+
+
+def load_state():
+    if os.path.exists(STATE_FILE):
+        try:
+            with open(STATE_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+
+def save_state(state):
+    try:
+        with open(STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"Не удалось сохранить state: {e}")
 
 
 def req_with_retry(method, url, attempts=3, delay=3, **kwargs):
@@ -395,16 +414,20 @@ def detect_4h(c4h):
     return None, None, "Нет подтверждённого триггера на 4H", None
 
 
-def send_tg_text(text, chat_ids):
+def send_tg_text(text, chat_ids, reply_map=None):
+    """Отправляет текст (опционально ответом reply на message_id из reply_map[cid])."""
     if not TG_BOT_TOKEN or not chat_ids:
         print(text)
         return
     for cid in chat_ids:
+        payload = {"chat_id": cid, "text": text, "parse_mode": "HTML"}
+        if reply_map and reply_map.get(str(cid)):
+            payload["reply_to_message_id"] = reply_map[str(cid)]
         try:
             req_with_retry(
                 "POST",
                 f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage",
-                json={"chat_id": cid, "text": text, "parse_mode": "HTML"},
+                json=payload,
                 timeout=15,
             )
         except Exception as e:
@@ -412,25 +435,33 @@ def send_tg_text(text, chat_ids):
 
 
 def send_tg_photo(buf, caption, chat_ids):
+    """Отправляет фото всем chat_ids и возвращает словарь {cid: message_id}."""
+    sent_ids = {}
     if not TG_BOT_TOKEN or not chat_ids:
         print(caption)
-        return
+        return sent_ids
     photo_bytes = buf.getvalue()
     for cid in chat_ids:
         try:
-            req_with_retry(
+            r = req_with_retry(
                 "POST",
                 f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendPhoto",
                 data={"chat_id": cid, "caption": caption[:1020], "parse_mode": "HTML"},
                 files={"photo": ("seasonality.png", photo_bytes, "image/png")},
                 timeout=25,
             )
+            msg_id = r.json().get("result", {}).get("message_id")
+            if msg_id:
+                sent_ids[str(cid)] = msg_id
         except Exception as e:
             print(f"Не удалось отправить фото пользователю {cid}: {e}")
+    return sent_ids
 
 
 def run_once():
     chat_ids = get_target_chat_ids()
+    state = load_state()
+    now_ts = int(time.time())
     poly_odds = fetch_polymarket_macro(max_items=5)
     news = analyze_news_with_gemini(poly_odds)
     nsent, nsum = news["sentiment"], news["summary_ru"]
@@ -471,6 +502,28 @@ def run_once():
         sdir, sval = calc_seasonality(daily_map[s], 10)
         rs = perf[s] - btc7
         tdir, tkind, tdesc, stop = detect_4h(c4h)
+        name = s.replace("_", "")
+
+        # Проверка уже открытого колла по этой монете (ответ reply прямо на первое сообщение)
+        active = state.get(name)
+        if active:
+            a_dir = active["dir"]
+            a_entry, a_stop, a_tp = active["entry"], active["stop"], active["tp"]
+            reply_map = active.get("msg_ids", {})
+            hit_tp = (a_dir == "LONG" and price >= a_tp) or (a_dir == "SHORT" and price <= a_tp)
+            hit_sl = (a_dir == "LONG" and price <= a_stop) or (a_dir == "SHORT" and price >= a_stop)
+            expired = (now_ts - active.get("ts", now_ts)) > 72 * 3600
+            if hit_tp:
+                send_tg_text(f"🎯 <b>{a_dir} | {name} — тейк 1:2 достигнут!</b>\nЦена: <code>{price:.2f}</code> (вход {a_entry:.2f})", chat_ids, reply_map)
+                state.pop(name, None)
+                active = None
+            elif hit_sl:
+                send_tg_text(f"🛑 <b>{a_dir} | {name} — стоп задет ({a_stop:.2f})</b>\nТекущая цена: <code>{price:.2f}</code>", chat_ids, reply_map)
+                state.pop(name, None)
+                active = None
+            elif expired:
+                state.pop(name, None)
+                active = None
 
         sl = (2 if tdir == "LONG" else 0) + (1 if trend_1d == "UP" else 0) + (1 if sdir == "LONG" else 0)
         ss = (2 if tdir == "SHORT" else 0) + (1 if trend_1d == "DOWN" else 0) + (1 if sdir == "SHORT" else 0)
@@ -479,9 +532,9 @@ def run_once():
             ss += 1 if rs < -2.0 else 0
         ss += 1 if fund > 0.03 else 0
         sl += 1 if fund < -0.02 else 0
-        if nsent == "BULLISH":
+        if nsent == "BULLISH" or (nsent == "SHOCK" and news["pause_shorts"] and not news["pause_longs"]):
             sl += 1
-        elif nsent == "BEARISH":
+        elif nsent == "BEARISH" or (nsent == "SHOCK" and news["pause_longs"] and not news["pause_shorts"]):
             ss += 1
 
         allow_long = (
@@ -499,10 +552,23 @@ def run_once():
             and (s == "BTC_USDT" or rs <= 0.0)
         )
         candidate = "LONG" if allow_long else "SHORT" if allow_short else None
-        name = s.replace("_", "")
         summary.append(
             f"• <b>{name}</b>: <code>{price:.2f}</code> | 1D: {trend_1d} | К BTC: {rs:+.1f}% | Сезонка: {sdir} ({sval:+.1f}%)"
         )
+
+        # Если по этой монете уже висит активный колл в ту же сторону — пишем короткий reply вместо спама новой картинкой
+        if active and candidate == active["dir"]:
+            label_ru = "Лонг" if candidate == "LONG" else "Шорт"
+            pnl_pct = ((price - active["entry"]) / active["entry"] * 100) * (1 if candidate == "LONG" else -1)
+            send_tg_text(
+                f"✅ <b>{label_ru} по {name} всё ещё актуален</b>\n"
+                f"Сейчас: <code>{price:.2f}</code> ({pnl_pct:+.2f}% от входа) | Стоп: <code>{active['stop']:.2f}</code> | Тейк 1:2: <code>{active['tp']:.2f}</code>",
+                chat_ids,
+                active.get("msg_ids", {}),
+            )
+            calls += 1
+            continue
+
         if candidate:
             review = risk_manager_review(
                 name, candidate, price, stop, c4h, tdesc, trend_1d, ema20, rs, sdir, sval, fund, nsent, nsum, poly_odds
@@ -514,10 +580,12 @@ def run_once():
 
             calls += 1
             call_label = "🟢 LONG" if candidate == "LONG" else "🔴 SHORT"
+            risk_dist = abs(price - stop) if stop else price * 0.02
+            tp = (price + risk_dist * 2.0) if candidate == "LONG" else (price - risk_dist * 2.0)
             st = f"{stop:.2f}" if stop else "—"
             cap = (
                 f"<b>{call_label} | {name}</b>\n"
-                f"Цена: <code>{price:.2f}</code> | Стоп: <code>{st}</code>\n"
+                f"Цена: <code>{price:.2f}</code> | Стоп: <code>{st}</code> | Тейк 1:2: <code>{tp:.2f}</code>\n"
                 f"• 4H: {tdesc}\n"
                 f"• 1D тренд (EMA20 {ema20:.2f}): {trend_1d} | К BTC: {rs:+.1f}%\n"
                 f"• Сезонка (10д): {sdir} ({sval:+.1f}%) | Fund: {fund:+.4f}%\n"
@@ -526,7 +594,17 @@ def run_once():
                 f"✅ ЗА: {review['bull_case']}\n"
                 f"⚠️ Риск: {review['bear_case']}"
             )
-            send_tg_photo(make_single_chart(daily_map[s], name), cap, chat_ids)
+            sent_ids = send_tg_photo(make_single_chart(daily_map[s], name), cap, chat_ids)
+            if stop:
+                state[name] = {
+                    "dir": candidate,
+                    "entry": round(price, 4),
+                    "stop": round(stop, 4),
+                    "tp": round(tp, 4),
+                    "ts": now_ts,
+                    "msg_ids": sent_ids,
+                }
+    save_state(state)
     if FORCE_SUMMARY:
         if rejected_notes:
             summary.append("\n" + "\n".join(rejected_notes))
