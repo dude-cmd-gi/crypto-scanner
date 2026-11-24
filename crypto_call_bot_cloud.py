@@ -18,10 +18,9 @@ FORCE_SUMMARY = os.environ.get("FORCE_SUMMARY", "false").lower() == "true"
 IS_MORNING = os.environ.get("IS_MORNING", "false").lower() == "true"
 SYMBOLS = ["BTC_USDT", "ETH_USDT", "SOL_USDT", "ZEC_USDT"]
 GATE_URL = "https://api.gateio.ws/api/v4"
+POLYMARKET_URL = "https://gamma-api.polymarket.com/markets"
 NEWS_FEEDS = [
-    # 1. Макро и геополитика (свежие заголовки за последние 3 часа)
     "https://news.google.com/rss/search?q=(Trump+OR+tariffs+OR+%22trade+war%22+OR+China+OR+EU+OR+Fed+OR+Powell+OR+CPI)+when:3h&hl=en-US&gl=US&ceid=US:en",
-    # 2. Крипта и бигтех
     "https://news.google.com/rss/search?q=(Bitcoin+OR+crypto+OR+Ethereum+OR+Nvidia)+when:4h&hl=en-US&gl=US&ceid=US:en",
     "https://www.coindesk.com/arc/outboundfeeds/rss/",
     "https://cointelegraph.com/rss",
@@ -47,6 +46,39 @@ def req_with_retry(method, url, attempts=3, delay=3, **kwargs):
             if i < attempts - 1:
                 time.sleep(delay * (i + 1))
     raise last_err
+
+
+def call_gemini_json(prompt):
+    """Универсальный вызов Gemini с перебором 5 моделей и повторами на 503/429."""
+    if not GEMINI_API_KEY:
+        return None, "NO_KEY"
+    payload = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
+    }
+    headers = {"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"}
+    saw_overload = False
+    last_status = "unknown"
+    for ep in GEMINI_ENDPOINTS:
+        for attempt in range(2):
+            try:
+                r = requests.post(ep, headers=headers, json=payload, timeout=22)
+                if r.status_code in (429, 500, 503):
+                    saw_overload = True
+                    last_status = f"{r.status_code}"
+                    if attempt == 0:
+                        time.sleep(4)
+                        continue
+                    break
+                if r.status_code != 200:
+                    last_status = f"{r.status_code}"
+                    break
+                raw = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                return json.loads(raw), "OK"
+            except Exception as e:
+                last_status = f"{type(e).__name__}"
+                break
+    return None, ("OVERLOAD" if saw_overload else last_status)
 
 
 def get_target_chat_ids():
@@ -75,6 +107,41 @@ def get_target_chat_ids():
     return ids
 
 
+def fetch_polymarket_macro(max_items=5):
+    """Читает публичный Gamma API Polymarket (без ключей) — топ макро и крипто рынков по объёму за 24ч."""
+    keywords = ("fed", "rate", "tariff", "trump", "recession", "bitcoin", "btc", "ethereum", "crypto", "china", "cpi", "inflation", "sec")
+    results = []
+    try:
+        r = requests.get(
+            POLYMARKET_URL,
+            params={"active": "true", "closed": "false", "limit": 60, "order": "volume24hr", "ascending": "false"},
+            timeout=12,
+        )
+        r.raise_for_status()
+        for m in r.json():
+            q = (m.get("question") or "").strip()
+            if not q or not any(k in q.lower() for k in keywords):
+                continue
+            outcomes = m.get("outcomes", "[]")
+            prices = m.get("outcomePrices", "[]")
+            if isinstance(outcomes, str):
+                outcomes = json.loads(outcomes)
+            if isinstance(prices, str):
+                prices = json.loads(prices)
+            if outcomes and prices:
+                try:
+                    yes_prob = float(prices[0]) * 100.0
+                    short_q = q if len(q) <= 68 else q[:65] + "..."
+                    results.append(f"{short_q} → {outcomes[0]} {yes_prob:.0f}%")
+                except (ValueError, TypeError):
+                    continue
+            if len(results) >= max_items:
+                break
+    except Exception:
+        pass
+    return results
+
+
 def fetch_recent_news(max_items=18):
     headlines = []
     headers = {"User-Agent": "CryptoNewsScanner/1.0"}
@@ -93,7 +160,6 @@ def fetch_recent_news(max_items=18):
 
 
 def fallback_keyword_news(headlines):
-    """Резервная оценка заголовков, если все модели Gemini временно перегружены (503)."""
     text = " ".join(headlines).lower()
     shock_bear = ["tariff", "trade war", "sanction", "hack", "exploit", "bankruptcy", "sec sues", "emergency rate", "crash", "insolvent"]
     bear_words = ["rate hike", "outflow", "sell-off", "plunge", "lawsuit", "drop", "falls", "inflation rises"]
@@ -115,18 +181,21 @@ def fallback_keyword_news(headlines):
     return {"sentiment": "NEUTRAL", "pause_longs": False, "pause_shorts": False, "summary_ru": "Резервный фильтр: спокойный фон (Gemini временно 503)"}
 
 
-def analyze_news_with_gemini():
+def analyze_news_with_gemini(poly_odds):
     default = {"sentiment": "NEUTRAL", "pause_longs": False, "pause_shorts": False, "summary_ru": "Обычный фон"}
     if not GEMINI_API_KEY:
         default["summary_ru"] = "Добавь GEMINI_API_KEY в GitHub Secrets для ИИ-анализа новостей"
         return default
     headlines = fetch_recent_news()
-    if not headlines:
+    if not headlines and not poly_odds:
         default["summary_ru"] = "Свежих заголовков не получено"
         return default
+    poly_block = "\n".join(f"- {p}" for p in poly_odds) if poly_odds else "нет данных"
     prompt = (
-        "Ты риск-аналитик крипторынка и макроэкономики. Оцени свежие заголовки за последние 3–4 часа:\n"
-        + "\n".join(f"- {h}" for h in headlines)
+        "Ты риск-аналитик крипторынка и макроэкономики. Оцени свежие заголовки за последние 3–4 часа "
+        "и текущие вероятности на Polymarket:\n\n"
+        "ЗАГОЛОВКИ:\n" + "\n".join(f"- {h}" for h in headlines)
+        + "\n\nPOLYMARKET (ставки реальными деньгами):\n" + poly_block
         + "\n\nВерни строго JSON с полями: "
         '{"sentiment": "BULLISH"|"BEARISH"|"SHOCK"|"NEUTRAL", '
         '"pause_longs": true|false, "pause_shorts": true|false, '
@@ -135,42 +204,67 @@ def analyze_news_with_gemini():
         "жёстких заявлениях ФРС/CPI, санкциях, крупных взломах или обвале рынков. "
         "Ставь SHOCK и pause_shorts=true при резком позитивном шоке (отмена пошлин, экстренное снижение ставки, крупное одобрение ETF)."
     )
-    payload = {
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
-    }
-    headers = {"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"}
-    saw_overload = False
-    last_status = "unknown"
-    for ep in GEMINI_ENDPOINTS:
-        for attempt in range(2):
-            try:
-                r = requests.post(ep, headers=headers, json=payload, timeout=20)
-                if r.status_code in (429, 500, 503):
-                    saw_overload = True
-                    last_status = f"{r.status_code}"
-                    if attempt == 0:
-                        time.sleep(4)
-                        continue
-                    break
-                if r.status_code != 200:
-                    last_status = f"{r.status_code}"
-                    break
-                raw = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-                data = json.loads(raw)
-                return {
-                    "sentiment": str(data.get("sentiment", "NEUTRAL")).upper(),
-                    "pause_longs": bool(data.get("pause_longs", False)),
-                    "pause_shorts": bool(data.get("pause_shorts", False)),
-                    "summary_ru": str(data.get("summary_ru", "Без выраженного драйвера"))[:140],
-                }
-            except Exception as e:
-                last_status = f"{type(e).__name__}"
-                break
-    if saw_overload:
+    data, status = call_gemini_json(prompt)
+    if data:
+        return {
+            "sentiment": str(data.get("sentiment", "NEUTRAL")).upper(),
+            "pause_longs": bool(data.get("pause_longs", False)),
+            "pause_shorts": bool(data.get("pause_shorts", False)),
+            "summary_ru": str(data.get("summary_ru", "Без выраженного драйвера"))[:140],
+        }
+    if status == "OVERLOAD":
         return fallback_keyword_news(headlines)
-    default["summary_ru"] = f"Ошибка ИИ-новостей: {last_status}"
+    default["summary_ru"] = f"Ошибка ИИ-новостей: {status}"
     return default
+
+
+def risk_manager_review(name, direction, price, stop, c4h, tdesc, trend_1d, ema20, rs, sdir, sval, fund, nsent, nsum, poly_odds):
+    """Идея из TradingAgents (Бык vs Медведь + Риск-менеджер) с учётом Polymarket."""
+    recent_candles = [
+        f"O:{c['open']:.2f} H:{c['high']:.2f} L:{c['low']:.2f} C:{c['close']:.2f}"
+        for c in c4h[-7:-1]
+    ]
+    stop_pct = abs(price - stop) / price * 100 if stop else 0.0
+    poly_text = " | ".join(poly_odds[:3]) if poly_odds else "нет данных"
+    prompt = (
+        f"Ты строгий риск-менеджер крипто-фонда (модель Бык vs Медведь). "
+        f"Оцени кандидата на сделку и реши: пропустить (APPROVE) или отклонить (REJECT).\n\n"
+        f"Актив: {name} | Направление: {direction}\n"
+        f"Цена: {price:.2f} | Стоп: {stop:.2f} (дистанция {stop_pct:.2f}%)\n"
+        f"4H триггер: {tdesc}\n"
+        f"Последние 6 закрытых 4H свечей: {' | '.join(recent_candles)}\n"
+        f"1D тренд (EMA20 {ema20:.2f}): {trend_1d} | Сила к BTC (7д): {rs:+.2f}%\n"
+        f"Сезонка (10д): {sdir} ({sval:+.2f}%) | Funding: {fund:+.4f}%\n"
+        f"Новости ({nsent}): {nsum}\n"
+        f"Polymarket: {poly_text}\n\n"
+        f"Правила: отклоняй (REJECT), если вход похож на ловлю падающего ножа, импульс явно против сделки, "
+        f"стоп слишком узкий/далёкий или макро/новости противоречат направлению.\n"
+        f'Верни строго JSON: {{"decision": "APPROVE"|"REJECT", "confidence": 1-10, '
+        f'"bull_case": "главный аргумент ЗА (до 90 симв., на русском)", '
+        f'"bear_case": "главный риск ПРОТИВ (до 90 симв., на русском)", '
+        f'"verdict_ru": "короткий итог (до 95 симв., на русском)"}}'
+    )
+    data, status = call_gemini_json(prompt)
+    if not data:
+        return {
+            "approved": True,
+            "confidence": 6,
+            "bull_case": "Прошёл жёсткие количественные фильтры v2.3",
+            "bear_case": f"ИИ риск-менеджер временно недоступен ({status}) — проверь график вручную",
+            "verdict_ru": "Допуск по базовым фильтрам (проверь вручную)",
+        }
+    decision = str(data.get("decision", "REJECT")).upper()
+    try:
+        conf = int(data.get("confidence", 5))
+    except (TypeError, ValueError):
+        conf = 5
+    return {
+        "approved": (decision == "APPROVE" and conf >= 6),
+        "confidence": conf,
+        "bull_case": str(data.get("bull_case", "—"))[:95],
+        "bear_case": str(data.get("bear_case", "—"))[:95],
+        "verdict_ru": str(data.get("verdict_ru", decision))[:100],
+    }
 
 
 def get_klines(contract, interval, limit=200):
@@ -337,7 +431,8 @@ def send_tg_photo(buf, caption, chat_ids):
 
 def run_once():
     chat_ids = get_target_chat_ids()
-    news = analyze_news_with_gemini()
+    poly_odds = fetch_polymarket_macro(max_items=5)
+    news = analyze_news_with_gemini(poly_odds)
     nsent, nsum = news["sentiment"], news["summary_ru"]
     perf, daily_map = {}, {}
     for s in SYMBOLS:
@@ -347,7 +442,6 @@ def run_once():
     btc7 = perf["BTC_USDT"]
     btc_price = daily_map["BTC_USDT"][-1]["close"]
 
-    # Срочный макро-алерт при SHOCK-новости (отправляется сразу, даже если нет 4H-сетапа)
     if nsent == "SHOCK" or news["pause_longs"] or news["pause_shorts"]:
         risk_parts = []
         if news["pause_longs"]:
@@ -363,9 +457,12 @@ def run_once():
         )
         send_tg_text(alert_msg, chat_ids)
 
-    header = "<b>☀️ Утренняя сводка v2.1 (09:00 МСК)</b>" if IS_MORNING else "<b>Облачная сводка сканера v2.1</b>"
+    header = "<b>☀️ Утренняя сводка v2.3 (09:00 МСК)</b>" if IS_MORNING else "<b>Облачная сводка сканера v2.3</b>"
     summary = [header, f"📰 <b>Новости ({nsent}):</b> {nsum}"]
+    if poly_odds:
+        summary.append(f"🎯 <b>Polymarket:</b> {poly_odds[0]}")
     calls = 0
+    rejected_notes = []
     for s in SYMBOLS:
         c4h = get_klines(s, "4h", 60)
         price, fund = c4h[-1]["close"], get_funding(s)
@@ -401,28 +498,40 @@ def run_once():
             and (trend_1d == "DOWN" or tkind == "SWEEP")
             and (s == "BTC_USDT" or rs <= 0.0)
         )
-        call = "🟢 LONG" if allow_long else "🔴 SHORT" if allow_short else None
+        candidate = "LONG" if allow_long else "SHORT" if allow_short else None
         name = s.replace("_", "")
         summary.append(
             f"• <b>{name}</b>: <code>{price:.2f}</code> | 1D: {trend_1d} | К BTC: {rs:+.1f}% | Сезонка: {sdir} ({sval:+.1f}%)"
         )
-        if call:
+        if candidate:
+            review = risk_manager_review(
+                name, candidate, price, stop, c4h, tdesc, trend_1d, ema20, rs, sdir, sval, fund, nsent, nsum, poly_odds
+            )
+            if not review["approved"]:
+                print(f"REJECTED {name} {candidate} ({review['confidence']}/10): {review['verdict_ru']}")
+                rejected_notes.append(f"⛔ {name} {candidate} отсеян ({review['confidence']}/10): {review['verdict_ru']}")
+                continue
+
             calls += 1
+            call_label = "🟢 LONG" if candidate == "LONG" else "🔴 SHORT"
             st = f"{stop:.2f}" if stop else "—"
             cap = (
-                f"<b>{call} | {name}</b>\n"
+                f"<b>{call_label} | {name}</b>\n"
                 f"Цена: <code>{price:.2f}</code> | Стоп: <code>{st}</code>\n"
                 f"• 4H: {tdesc}\n"
-                f"• 1D тренд (EMA20 {ema20:.2f}): {trend_1d}\n"
-                f"• Сезонка (10д): {sdir} ({sval:+.2f}%)\n"
-                f"• Сила к BTC (7д): {rs:+.2f}%\n"
-                f"• Funding: {fund:+.4f}%\n"
-                f"• Новости ({nsent}): {nsum}"
+                f"• 1D тренд (EMA20 {ema20:.2f}): {trend_1d} | К BTC: {rs:+.1f}%\n"
+                f"• Сезонка (10д): {sdir} ({sval:+.1f}%) | Fund: {fund:+.4f}%\n"
+                f"• Новости ({nsent}): {nsum}\n"
+                f"🧠 <b>Риск-менеджер ({review['confidence']}/10):</b> {review['verdict_ru']}\n"
+                f"✅ ЗА: {review['bull_case']}\n"
+                f"⚠️ Риск: {review['bear_case']}"
             )
             send_tg_photo(make_single_chart(daily_map[s], name), cap, chat_ids)
     if FORCE_SUMMARY:
-        if calls == 0:
-            summary.append("\nСильных коллов по фильтрам v2.1 сейчас нет — сканер следит 24/7.")
+        if rejected_notes:
+            summary.append("\n" + "\n".join(rejected_notes))
+        elif calls == 0:
+            summary.append("\nСильных коллов по фильтрам v2.3 сейчас нет — сканер следит 24/7.")
         send_tg_photo(make_grid_chart(daily_map), "\n".join(summary), chat_ids)
 
 
