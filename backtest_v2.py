@@ -1,5 +1,5 @@
 """
-Бэктест стратегии бота v2.3 на реальных исторических свечах Gate.io.
+Бэктест стратегии бота v2.4 на реальных исторических свечах Gate.io.
 При запуске в GitHub Actions также отправляет отчёт прямо в Telegram.
 """
 import os
@@ -92,7 +92,7 @@ def run_backtest():
     gross_profit, gross_loss = 0.0, 0.0
 
     lines = [
-        f"<b>📊 Бэктест стратегии v2.3 (~165 дней 4H)</b>",
+        f"<b>📊 Бэктест стратегии v2.4 (~165 дней 4H)</b>",
         f"Старт: <code>${START_BALANCE:.0f}</code> | Риск: 2% | Тейк: 1:{RR_TARGET:.0f}\n",
     ]
     for s in SYMBOLS:
@@ -123,11 +123,14 @@ def run_backtest():
                 i += 1
                 continue
 
-            sl = (2 if tdir == "LONG" else 0) + (1 if trend_1d == "UP" else 0) + (1 if sdir == "LONG" else 0) + (1 if s != "BTC_USDT" and rs > 2.0 else 0)
-            ss = (2 if tdir == "SHORT" else 0) + (1 if trend_1d == "DOWN" else 0) + (1 if sdir == "SHORT" else 0) + (1 if s != "BTC_USDT" and rs < -2.0 else 0)
+            exhaustion_short = (tdir == "SHORT" and tkind == "SWEEP" and trend_1d == "DOWN" and s != "BTC_USDT" and rs >= 3.0)
+            exhaustion_long = (tdir == "LONG" and tkind == "SWEEP" and trend_1d == "UP" and s != "BTC_USDT" and rs <= -3.0)
 
-            allow_long = tdir == "LONG" and sl >= 4 and (trend_1d == "UP" or tkind == "SWEEP") and (s == "BTC_USDT" or rs >= 0.0)
-            allow_short = tdir == "SHORT" and ss >= 4 and (trend_1d == "DOWN" or tkind == "SWEEP") and (s == "BTC_USDT" or rs <= 0.0)
+            sl = (2 if tdir == "LONG" else 0) + (1 if trend_1d == "UP" else 0) + (1 if sdir == "LONG" else 0) + (1 if s != "BTC_USDT" and (rs > 2.0 or exhaustion_long) else 0)
+            ss = (2 if tdir == "SHORT" else 0) + (1 if trend_1d == "DOWN" else 0) + (1 if sdir == "SHORT" else 0) + (1 if s != "BTC_USDT" and (rs < -2.0 or exhaustion_short) else 0)
+
+            allow_long = tdir == "LONG" and sl >= 4 and (trend_1d == "UP" or tkind == "SWEEP") and (s == "BTC_USDT" or rs >= 0.0 or (tkind == "SWEEP" and trend_1d == "UP"))
+            allow_short = tdir == "SHORT" and ss >= 4 and (trend_1d == "DOWN" or tkind == "SWEEP") and (s == "BTC_USDT" or rs <= 0.0 or (tkind == "SWEEP" and trend_1d == "DOWN"))
             if not (allow_long or allow_short):
                 i += 1
                 continue
