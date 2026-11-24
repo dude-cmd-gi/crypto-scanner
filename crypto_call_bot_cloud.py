@@ -12,7 +12,7 @@ import requests
 
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
-EXTRA_CHAT_IDS = ["5708651140"]  # Постоянные получатели (сюда можно дописывать ID друзей)
+EXTRA_CHAT_IDS = ["5708651140"]  # Постоянные получатели (можно дописывать ID друзей)
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 FORCE_SUMMARY = os.environ.get("FORCE_SUMMARY", "false").lower() == "true"
 IS_MORNING = os.environ.get("IS_MORNING", "false").lower() == "true"
@@ -25,7 +25,9 @@ NEWS_FEEDS = [
 ]
 GEMINI_ENDPOINTS = [
     "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent",
     "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash:generateContent",
     "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent",
 ]
 
@@ -45,7 +47,7 @@ def req_with_retry(method, url, attempts=3, delay=3, **kwargs):
 
 
 def get_target_chat_ids():
-    """Собирает все ID из TG_CHAT_ID (можно через запятую), EXTRA_CHAT_IDS и свежих /start."""
+    """Собирает все ID из TG_CHAT_ID (через запятую), EXTRA_CHAT_IDS и свежих /start."""
     ids = []
     for raw in TG_CHAT_ID.split(","):
         cid = raw.strip()
@@ -87,6 +89,23 @@ def fetch_recent_news(max_items=15):
     return headlines[:max_items]
 
 
+def fallback_keyword_news(headlines):
+    """Резервная оценка заголовков, если все модели Gemini временно перегружены (503)."""
+    text = " ".join(headlines).lower()
+    shock_words = ["hack", "exploit", "bankruptcy", "sec sues", "emergency rate", "crash", "insolvent"]
+    bear_words = ["rate hike", "tariff", "outflow", "sell-off", "plunge", "lawsuit", "drop", "falls"]
+    bull_words = ["rate cut", "inflow", "etf approval", "rally", "surge", "all-time high", "rebound"]
+    if any(w in text for w in shock_words):
+        return {"sentiment": "SHOCK", "pause_longs": True, "pause_shorts": False, "summary_ru": "Резервный фильтр: в заголовках риск-событие (Gemini 503)"}
+    b_hits = sum(1 for w in bear_words if w in text)
+    u_hits = sum(1 for w in bull_words if w in text)
+    if b_hits >= u_hits + 2:
+        return {"sentiment": "BEARISH", "pause_longs": False, "pause_shorts": False, "summary_ru": "Резервный фильтр: преобладает негатив (Gemini 503)"}
+    if u_hits >= b_hits + 2:
+        return {"sentiment": "BULLISH", "pause_longs": False, "pause_shorts": False, "summary_ru": "Резервный фильтр: преобладает позитив (Gemini 503)"}
+    return {"sentiment": "NEUTRAL", "pause_longs": False, "pause_shorts": False, "summary_ru": "Резервный фильтр: спокойный фон (Gemini временно 503)"}
+
+
 def analyze_news_with_gemini():
     default = {"sentiment": "NEUTRAL", "pause_longs": False, "pause_shorts": False, "summary_ru": "Обычный фон"}
     if not GEMINI_API_KEY:
@@ -110,24 +129,35 @@ def analyze_news_with_gemini():
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
     }
     headers = {"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"}
+    saw_overload = False
     last_status = "unknown"
     for ep in GEMINI_ENDPOINTS:
-        try:
-            r = requests.post(ep, headers=headers, json=payload, timeout=20)
-            if r.status_code != 200:
-                last_status = f"{r.status_code} ({r.text[:80]})"
-                continue
-            raw = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-            data = json.loads(raw)
-            return {
-                "sentiment": str(data.get("sentiment", "NEUTRAL")).upper(),
-                "pause_longs": bool(data.get("pause_longs", False)),
-                "pause_shorts": bool(data.get("pause_shorts", False)),
-                "summary_ru": str(data.get("summary_ru", "Без выраженного драйвера"))[:140],
-            }
-        except Exception as e:
-            last_status = f"{type(e).__name__}"
-            continue
+        for attempt in range(2):
+            try:
+                r = requests.post(ep, headers=headers, json=payload, timeout=20)
+                if r.status_code in (429, 500, 503):
+                    saw_overload = True
+                    last_status = f"{r.status_code}"
+                    if attempt == 0:
+                        time.sleep(4)
+                        continue
+                    break
+                if r.status_code != 200:
+                    last_status = f"{r.status_code}"
+                    break
+                raw = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                data = json.loads(raw)
+                return {
+                    "sentiment": str(data.get("sentiment", "NEUTRAL")).upper(),
+                    "pause_longs": bool(data.get("pause_longs", False)),
+                    "pause_shorts": bool(data.get("pause_shorts", False)),
+                    "summary_ru": str(data.get("summary_ru", "Без выраженного драйвера"))[:140],
+                }
+            except Exception as e:
+                last_status = f"{type(e).__name__}"
+                break
+    if saw_overload:
+        return fallback_keyword_news(headlines)
     default["summary_ru"] = f"Ошибка ИИ-новостей: {last_status}"
     return default
 
@@ -140,6 +170,16 @@ def get_klines(contract, interval, limit=200):
 def get_funding(contract):
     r = req_with_retry("GET", f"{GATE_URL}/futures/usdt/contracts/{contract}", timeout=10)
     return float(r.json().get("funding_rate", 0.0)) * 100
+
+
+def calc_ema(values, period=20):
+    if not values:
+        return 0.0
+    k = 2.0 / (period + 1)
+    ema = values[0]
+    for v in values[1:]:
+        ema = v * k + ema * (1.0 - k)
+    return ema
 
 
 def calc_seasonality(daily, horizon=10):
@@ -225,20 +265,35 @@ def make_grid_chart(daily_map):
 
 
 def detect_4h(c4h):
-    last, price = c4h[-2], c4h[-1]["close"]
+    """
+    v2: требует подтверждения реакции на ЗАКРЫТОЙ 4H-свече, чтобы не ловить падающие ножи:
+    - SWEEP: снятие минимума/максимума за 20 свечей с возвратом внутрь диапазона
+    - FVG: свеча зашла в имбаланс и показала реакцию (закрылась в нужную сторону или длинный фитиль >= 40%)
+    """
+    last = c4h[-2]  # последняя закрытая 4H-свеча
+    rng = max(last["high"] - last["low"], 1e-9)
+    lower_wick_ratio = (min(last["open"], last["close"]) - last["low"]) / rng
+    upper_wick_ratio = (last["high"] - max(last["open"], last["close"])) / rng
+    bull_react = (last["close"] > last["open"]) or (lower_wick_ratio >= 0.40)
+    bear_react = (last["close"] < last["open"]) or (upper_wick_ratio >= 0.40)
+
     w = c4h[-22:-2]
     plo, phi = min(c["low"] for c in w), max(c["high"] for c in w)
-    if last["low"] < plo and last["close"] > plo:
-        return "LONG", f"Пере'low {plo:.2f} с возвратом", last["low"] * 0.992
-    if last["high"] > phi and last["close"] < phi:
-        return "SHORT", f"Пере'high {phi:.2f} с возвратом", last["high"] * 1.008
+    if last["low"] < plo and last["close"] > plo and bull_react:
+        return "LONG", "SWEEP", f"Снятие пере'low {plo:.2f} с выкупом", last["low"] * 0.992
+    if last["high"] > phi and last["close"] < phi and bear_react:
+        return "SHORT", "SWEEP", f"Снятие пере'high {phi:.2f} с продавливанием", last["high"] * 1.008
+
     for i in range(len(c4h) - 3, len(c4h) - 14, -1):
         c1, c3 = c4h[i - 2], c4h[i]
-        if c3["low"] > c1["high"] and c1["high"] <= price <= c3["low"] * 1.005:
-            return "LONG", f"Ре-тест бычьего имбаланса ({c1['high']:.2f}-{c3['low']:.2f})", c1["high"] * 0.985
-        if c3["high"] < c1["low"] and c3["high"] * 0.995 <= price <= c1["low"]:
-            return "SHORT", f"Ре-тест медвежьего имбаланса ({c3['high']:.2f}-{c1['low']:.2f})", c1["low"] * 1.015
-    return None, "Нет чистого триггера на 4H", None
+        # Бычий FVG + подтверждённый отскок на закрытой 4H-свече
+        if c3["low"] > c1["high"] and last["low"] <= c3["low"] and last["close"] >= c1["high"] and bull_react:
+            return "LONG", "FVG", f"Отскок от бычьего имбаланса ({c1['high']:.2f}-{c3['low']:.2f})", min(last["low"], c1["high"]) * 0.988
+        # Медвежий FVG + подтверждённый отбой на закрытой 4H-свече
+        if c3["high"] < c1["low"] and last["high"] >= c3["high"] and last["close"] <= c1["low"] and bear_react:
+            return "SHORT", "FVG", f"Отбой от медвежьего имбаланса ({c3['high']:.2f}-{c1['low']:.2f})", max(last["high"], c1["low"]) * 1.012
+
+    return None, None, "Нет подтверждённого триггера на 4H", None
 
 
 def send_tg_photo(buf, caption, chat_ids):
@@ -269,16 +324,20 @@ def run_once():
         daily_map[s] = d
         perf[s] = (d[-1]["close"] - d[-8]["close"]) / d[-8]["close"] * 100
     btc7 = perf["BTC_USDT"]
-    header = "<b>☀️ Утренняя сводка (09:00 МСК)</b>" if IS_MORNING else "<b>Облачная сводка сканера</b>"
+    header = "<b>☀️ Утренняя сводка v2 (09:00 МСК)</b>" if IS_MORNING else "<b>Облачная сводка сканера v2</b>"
     summary = [header, f"📰 <b>Новости ({nsent}):</b> {nsum}"]
     calls = 0
     for s in SYMBOLS:
         c4h = get_klines(s, "4h", 60)
         price, fund = c4h[-1]["close"], get_funding(s)
+        ema20 = calc_ema([c["close"] for c in daily_map[s][-60:]], 20)
+        trend_1d = "UP" if price >= ema20 else "DOWN"
         sdir, sval = calc_seasonality(daily_map[s], 10)
         rs = perf[s] - btc7
-        tdir, tdesc, stop = detect_4h(c4h)
-        sl, ss = (2 if tdir == "LONG" else 0) + (1 if sdir == "LONG" else 0), (2 if tdir == "SHORT" else 0) + (1 if sdir == "SHORT" else 0)
+        tdir, tkind, tdesc, stop = detect_4h(c4h)
+
+        sl = (2 if tdir == "LONG" else 0) + (1 if trend_1d == "UP" else 0) + (1 if sdir == "LONG" else 0)
+        ss = (2 if tdir == "SHORT" else 0) + (1 if trend_1d == "DOWN" else 0) + (1 if sdir == "SHORT" else 0)
         if s != "BTC_USDT":
             sl += 1 if rs > 2.0 else 0
             ss += 1 if rs < -2.0 else 0
@@ -288,13 +347,27 @@ def run_once():
             sl += 1
         elif nsent == "BEARISH":
             ss += 1
-        call = None
-        if sl >= 3 and tdir == "LONG" and not news["pause_longs"]:
-            call = "🟢 LONG"
-        elif ss >= 3 and tdir == "SHORT" and not news["pause_shorts"]:
-            call = "🔴 SHORT"
+
+        # Жёсткие фильтры v2: не ловить ножи против 1D-тренда и не брать слабый альт в лонг / сильный в шорт
+        allow_long = (
+            tdir == "LONG"
+            and sl >= 4
+            and not news["pause_longs"]
+            and (trend_1d == "UP" or tkind == "SWEEP")
+            and (s == "BTC_USDT" or rs >= 0.0)
+        )
+        allow_short = (
+            tdir == "SHORT"
+            and ss >= 4
+            and not news["pause_shorts"]
+            and (trend_1d == "DOWN" or tkind == "SWEEP")
+            and (s == "BTC_USDT" or rs <= 0.0)
+        )
+        call = "🟢 LONG" if allow_long else "🔴 SHORT" if allow_short else None
         name = s.replace("_", "")
-        summary.append(f"• <b>{name}</b>: <code>{price:.2f}</code> | К BTC: {rs:+.1f}% | Сезонка: {sdir} ({sval:+.1f}%)")
+        summary.append(
+            f"• <b>{name}</b>: <code>{price:.2f}</code> | 1D: {trend_1d} | К BTC: {rs:+.1f}% | Сезонка: {sdir} ({sval:+.1f}%)"
+        )
         if call:
             calls += 1
             st = f"{stop:.2f}" if stop else "—"
@@ -302,6 +375,7 @@ def run_once():
                 f"<b>{call} | {name}</b>\n"
                 f"Цена: <code>{price:.2f}</code> | Стоп: <code>{st}</code>\n"
                 f"• 4H: {tdesc}\n"
+                f"• 1D тренд (EMA20 {ema20:.2f}): {trend_1d}\n"
                 f"• Сезонка (10д): {sdir} ({sval:+.2f}%)\n"
                 f"• Сила к BTC (7д): {rs:+.2f}%\n"
                 f"• Funding: {fund:+.4f}%\n"
@@ -310,7 +384,7 @@ def run_once():
             send_tg_photo(make_single_chart(daily_map[s], name), cap, chat_ids)
     if FORCE_SUMMARY:
         if calls == 0:
-            summary.append("\nСильных коллов в этот час нет — сканер продолжает следить 24/7.")
+            summary.append("\nСильных коллов по фильтрам v2 сейчас нет — сканер следит 24/7.")
         send_tg_photo(make_grid_chart(daily_map), "\n".join(summary), chat_ids)
 
 
