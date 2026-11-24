@@ -19,9 +19,12 @@ IS_MORNING = os.environ.get("IS_MORNING", "false").lower() == "true"
 SYMBOLS = ["BTC_USDT", "ETH_USDT", "SOL_USDT", "ZEC_USDT"]
 GATE_URL = "https://api.gateio.ws/api/v4"
 NEWS_FEEDS = [
+    # 1. Макро и геополитика (свежие заголовки за последние 3 часа)
+    "https://news.google.com/rss/search?q=(Trump+OR+tariffs+OR+%22trade+war%22+OR+China+OR+EU+OR+Fed+OR+Powell+OR+CPI)+when:3h&hl=en-US&gl=US&ceid=US:en",
+    # 2. Крипта и бигтех
+    "https://news.google.com/rss/search?q=(Bitcoin+OR+crypto+OR+Ethereum+OR+Nvidia)+when:4h&hl=en-US&gl=US&ceid=US:en",
     "https://www.coindesk.com/arc/outboundfeeds/rss/",
     "https://cointelegraph.com/rss",
-    "https://news.google.com/rss/search?q=(Bitcoin+OR+crypto+OR+Federal+Reserve+OR+Nvidia)+when:6h&hl=en-US&gl=US&ceid=US:en",
 ]
 GEMINI_ENDPOINTS = [
     "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
@@ -72,7 +75,7 @@ def get_target_chat_ids():
     return ids
 
 
-def fetch_recent_news(max_items=15):
+def fetch_recent_news(max_items=18):
     headlines = []
     headers = {"User-Agent": "CryptoNewsScanner/1.0"}
     for url in NEWS_FEEDS:
@@ -80,7 +83,7 @@ def fetch_recent_news(max_items=15):
             r = requests.get(url, headers=headers, timeout=10)
             r.raise_for_status()
             root = ET.fromstring(r.content)
-            for item in root.findall(".//item")[:6]:
+            for item in root.findall(".//item")[:5]:
                 title = (item.findtext("title") or "").strip()
                 if title and title not in headlines:
                     headlines.append(title)
@@ -92,11 +95,17 @@ def fetch_recent_news(max_items=15):
 def fallback_keyword_news(headlines):
     """Резервная оценка заголовков, если все модели Gemini временно перегружены (503)."""
     text = " ".join(headlines).lower()
-    shock_words = ["hack", "exploit", "bankruptcy", "sec sues", "emergency rate", "crash", "insolvent"]
-    bear_words = ["rate hike", "tariff", "outflow", "sell-off", "plunge", "lawsuit", "drop", "falls"]
-    bull_words = ["rate cut", "inflow", "etf approval", "rally", "surge", "all-time high", "rebound"]
-    if any(w in text for w in shock_words):
-        return {"sentiment": "SHOCK", "pause_longs": True, "pause_shorts": False, "summary_ru": "Резервный фильтр: в заголовках риск-событие (Gemini 503)"}
+    shock_bear = ["tariff", "trade war", "sanction", "hack", "exploit", "bankruptcy", "sec sues", "emergency rate", "crash", "insolvent"]
+    bear_words = ["rate hike", "outflow", "sell-off", "plunge", "lawsuit", "drop", "falls", "inflation rises"]
+    bull_words = ["rate cut", "inflow", "etf approval", "rally", "surge", "all-time high", "rebound", "tariff pause"]
+    matched_shock = [w for w in shock_bear if w in text]
+    if matched_shock:
+        return {
+            "sentiment": "SHOCK",
+            "pause_longs": True,
+            "pause_shorts": False,
+            "summary_ru": f"Резервный фильтр: риск-событие в заголовках ({', '.join(matched_shock[:2])})",
+        }
     b_hits = sum(1 for w in bear_words if w in text)
     u_hits = sum(1 for w in bull_words if w in text)
     if b_hits >= u_hits + 2:
@@ -116,13 +125,15 @@ def analyze_news_with_gemini():
         default["summary_ru"] = "Свежих заголовков не получено"
         return default
     prompt = (
-        "Ты риск-аналитик крипторынка. Оцени свежие заголовки новостей за последние часы:\n"
+        "Ты риск-аналитик крипторынка и макроэкономики. Оцени свежие заголовки за последние 3–4 часа:\n"
         + "\n".join(f"- {h}" for h in headlines)
         + "\n\nВерни строго JSON с полями: "
         '{"sentiment": "BULLISH"|"BEARISH"|"SHOCK"|"NEUTRAL", '
         '"pause_longs": true|false, "pause_shorts": true|false, '
         '"summary_ru": "1 короткое предложение на русском до 120 символов о главном драйвере рынка"}. '
-        "Ставь SHOCK и pause_longs/pause_shorts=true только при реально сильных событиях (ФРС, крупный взлом, регуляция, резкий обвал/памп)."
+        "ОБЯЗАТЕЛЬНО ставь sentiment=SHOCK и pause_longs=true при новых пошлинах (tariffs / trade war / Trump / China / EU), "
+        "жёстких заявлениях ФРС/CPI, санкциях, крупных взломах или обвале рынков. "
+        "Ставь SHOCK и pause_shorts=true при резком позитивном шоке (отмена пошлин, экстренное снижение ставки, крупное одобрение ETF)."
     )
     payload = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -265,12 +276,8 @@ def make_grid_chart(daily_map):
 
 
 def detect_4h(c4h):
-    """
-    v2: требует подтверждения реакции на ЗАКРЫТОЙ 4H-свече, чтобы не ловить падающие ножи:
-    - SWEEP: снятие минимума/максимума за 20 свечей с возвратом внутрь диапазона
-    - FVG: свеча зашла в имбаланс и показала реакцию (закрылась в нужную сторону или длинный фитиль >= 40%)
-    """
-    last = c4h[-2]  # последняя закрытая 4H-свеча
+    """v2: требует подтверждения реакции на закрытой 4H-свече."""
+    last = c4h[-2]
     rng = max(last["high"] - last["low"], 1e-9)
     lower_wick_ratio = (min(last["open"], last["close"]) - last["low"]) / rng
     upper_wick_ratio = (last["high"] - max(last["open"], last["close"])) / rng
@@ -286,14 +293,28 @@ def detect_4h(c4h):
 
     for i in range(len(c4h) - 3, len(c4h) - 14, -1):
         c1, c3 = c4h[i - 2], c4h[i]
-        # Бычий FVG + подтверждённый отскок на закрытой 4H-свече
         if c3["low"] > c1["high"] and last["low"] <= c3["low"] and last["close"] >= c1["high"] and bull_react:
             return "LONG", "FVG", f"Отскок от бычьего имбаланса ({c1['high']:.2f}-{c3['low']:.2f})", min(last["low"], c1["high"]) * 0.988
-        # Медвежий FVG + подтверждённый отбой на закрытой 4H-свече
         if c3["high"] < c1["low"] and last["high"] >= c3["high"] and last["close"] <= c1["low"] and bear_react:
             return "SHORT", "FVG", f"Отбой от медвежьего имбаланса ({c3['high']:.2f}-{c1['low']:.2f})", max(last["high"], c1["low"]) * 1.012
 
     return None, None, "Нет подтверждённого триггера на 4H", None
+
+
+def send_tg_text(text, chat_ids):
+    if not TG_BOT_TOKEN or not chat_ids:
+        print(text)
+        return
+    for cid in chat_ids:
+        try:
+            req_with_retry(
+                "POST",
+                f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage",
+                json={"chat_id": cid, "text": text, "parse_mode": "HTML"},
+                timeout=15,
+            )
+        except Exception as e:
+            print(f"Не удалось отправить текст пользователю {cid}: {e}")
 
 
 def send_tg_photo(buf, caption, chat_ids):
@@ -311,7 +332,7 @@ def send_tg_photo(buf, caption, chat_ids):
                 timeout=25,
             )
         except Exception as e:
-            print(f"Не удалось отправить пользователю {cid}: {e}")
+            print(f"Не удалось отправить фото пользователю {cid}: {e}")
 
 
 def run_once():
@@ -324,7 +345,25 @@ def run_once():
         daily_map[s] = d
         perf[s] = (d[-1]["close"] - d[-8]["close"]) / d[-8]["close"] * 100
     btc7 = perf["BTC_USDT"]
-    header = "<b>☀️ Утренняя сводка v2 (09:00 МСК)</b>" if IS_MORNING else "<b>Облачная сводка сканера v2</b>"
+    btc_price = daily_map["BTC_USDT"][-1]["close"]
+
+    # Срочный макро-алерт при SHOCK-новости (отправляется сразу, даже если нет 4H-сетапа)
+    if nsent == "SHOCK" or news["pause_longs"] or news["pause_shorts"]:
+        risk_parts = []
+        if news["pause_longs"]:
+            risk_parts.append("опасно держать открытые LONG без стопа (новые лонги на паузе)")
+        if news["pause_shorts"]:
+            risk_parts.append("опасно держать открытые SHORT без стопа (новые шорты на паузе)")
+        risk_line = "; ".join(risk_parts) or "повышенная волатильность, проверь открытые позиции"
+        alert_msg = (
+            f"🚨 <b>МАКРО-АЛЕРТ ({nsent})</b>\n"
+            f"📰 {nsum}\n"
+            f"⚠️ <b>Действие:</b> {risk_line}\n"
+            f"• BTC сейчас: <code>{btc_price:.2f}</code>"
+        )
+        send_tg_text(alert_msg, chat_ids)
+
+    header = "<b>☀️ Утренняя сводка v2.1 (09:00 МСК)</b>" if IS_MORNING else "<b>Облачная сводка сканера v2.1</b>"
     summary = [header, f"📰 <b>Новости ({nsent}):</b> {nsum}"]
     calls = 0
     for s in SYMBOLS:
@@ -348,7 +387,6 @@ def run_once():
         elif nsent == "BEARISH":
             ss += 1
 
-        # Жёсткие фильтры v2: не ловить ножи против 1D-тренда и не брать слабый альт в лонг / сильный в шорт
         allow_long = (
             tdir == "LONG"
             and sl >= 4
@@ -384,7 +422,7 @@ def run_once():
             send_tg_photo(make_single_chart(daily_map[s], name), cap, chat_ids)
     if FORCE_SUMMARY:
         if calls == 0:
-            summary.append("\nСильных коллов по фильтрам v2 сейчас нет — сканер следит 24/7.")
+            summary.append("\nСильных коллов по фильтрам v2.1 сейчас нет — сканер следит 24/7.")
         send_tg_photo(make_grid_chart(daily_map), "\n".join(summary), chat_ids)
 
 
