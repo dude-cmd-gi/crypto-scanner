@@ -1,6 +1,7 @@
 """
-Бэктест стратегии бота v2.4 на реальных исторических свечах Gate.io.
-При запуске в GitHub Actions также отправляет отчёт прямо в Telegram.
+Бэктест стратегии бота v2.5 на реальных исторических свечах Gate.io:
+- Правила v2.3 (строго по силе к BTC) + фильтр позднего входа от FVG
+- Двухступенчатый выход: TP1 (1:1) фиксация 50% + перенос стопа в безубыток (БУ), TP2 (1:2) для остатка 50%
 """
 import os
 from datetime import datetime, timezone
@@ -13,7 +14,6 @@ TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
 START_BALANCE = 500.0   # Стартовый депозит ($500)
 RISK_PER_TRADE = 0.02   # Риск 2% ($10) на одну сделку
-RR_TARGET = 2.0         # Тейк-профит 1:2
 FEE_ROUNDTRIP = 0.0012  # Комиссия вход+выход (~0.12%)
 
 
@@ -58,6 +58,7 @@ def calc_seasonality_at(daily, idx, horizon=10):
 
 def detect_4h_at(c4h, idx):
     last = c4h[idx]
+    price = last["close"]
     rng = max(last["high"] - last["low"], 1e-9)
     lower_wick = (min(last["open"], last["close"]) - last["low"]) / rng
     upper_wick = (last["high"] - max(last["open"], last["close"])) / rng
@@ -66,17 +67,19 @@ def detect_4h_at(c4h, idx):
 
     w = c4h[idx - 20:idx]
     plo, phi = min(c["low"] for c in w), max(c["high"] for c in w)
-    if last["low"] < plo and last["close"] > plo and bull_react:
+    if last["low"] < plo and last["close"] > plo and bull_react and price <= plo * 1.018:
         return "LONG", "SWEEP", last["low"] * 0.992
-    if last["high"] > phi and last["close"] < phi and bear_react:
+    if last["high"] > phi and last["close"] < phi and bear_react and price >= phi * 0.982:
         return "SHORT", "SWEEP", last["high"] * 1.008
 
     for i in range(idx - 1, idx - 12, -1):
         c1, c3 = c4h[i - 2], c4h[i]
         if c3["low"] > c1["high"] and last["low"] <= c3["low"] and last["close"] >= c1["high"] and bull_react:
-            return "LONG", "FVG", min(last["low"], c1["high"]) * 0.988
+            if c1["high"] * 0.995 <= price <= c3["low"] * 1.010:
+                return "LONG", "FVG", min(last["low"], c1["high"]) * 0.988
         if c3["high"] < c1["low"] and last["high"] >= c3["high"] and last["close"] <= c1["low"] and bear_react:
-            return "SHORT", "FVG", max(last["high"], c1["low"]) * 1.012
+            if c3["high"] * 0.990 <= price <= c1["low"] * 1.005:
+                return "SHORT", "FVG", max(last["high"], c1["low"]) * 1.012
     return None, None, None
 
 
@@ -88,19 +91,19 @@ def run_backtest():
     balance = START_BALANCE
     peak = START_BALANCE
     max_dd = 0.0
-    total_wins, total_losses = 0, 0
+    total_wins, total_be, total_losses = 0, 0, 0
     gross_profit, gross_loss = 0.0, 0.0
 
     lines = [
-        f"<b>📊 Бэктест стратегии v2.4 (~165 дней 4H)</b>",
-        f"Старт: <code>${START_BALANCE:.0f}</code> | Риск: 2% | Тейк: 1:{RR_TARGET:.0f}\n",
+        f"<b>📊 Бэктест стратегии v2.5 (~165 дней 4H)</b>",
+        f"Старт: <code>${START_BALANCE:.0f}</code> | TP1 1:1 (50% → БУ) + TP2 1:2\n",
     ]
     for s in SYMBOLS:
         c4h = c4h_map[s]
         daily = daily_map[s]
         d_ts = [c["ts"] for c in daily]
         btc_ts = [c["ts"] for c in btc_daily]
-        wins, losses = 0, 0
+        wins, be_wins, losses = 0, 0, 0
         i = 25
         while i < len(c4h) - 2:
             ts = c4h[i]["ts"]
@@ -123,14 +126,11 @@ def run_backtest():
                 i += 1
                 continue
 
-            exhaustion_short = (tdir == "SHORT" and tkind == "SWEEP" and trend_1d == "DOWN" and s != "BTC_USDT" and rs >= 3.0)
-            exhaustion_long = (tdir == "LONG" and tkind == "SWEEP" and trend_1d == "UP" and s != "BTC_USDT" and rs <= -3.0)
+            sl = (2 if tdir == "LONG" else 0) + (1 if trend_1d == "UP" else 0) + (1 if sdir == "LONG" else 0) + (1 if s != "BTC_USDT" and rs > 2.0 else 0)
+            ss = (2 if tdir == "SHORT" else 0) + (1 if trend_1d == "DOWN" else 0) + (1 if sdir == "SHORT" else 0) + (1 if s != "BTC_USDT" and rs < -2.0 else 0)
 
-            sl = (2 if tdir == "LONG" else 0) + (1 if trend_1d == "UP" else 0) + (1 if sdir == "LONG" else 0) + (1 if s != "BTC_USDT" and (rs > 2.0 or exhaustion_long) else 0)
-            ss = (2 if tdir == "SHORT" else 0) + (1 if trend_1d == "DOWN" else 0) + (1 if sdir == "SHORT" else 0) + (1 if s != "BTC_USDT" and (rs < -2.0 or exhaustion_short) else 0)
-
-            allow_long = tdir == "LONG" and sl >= 4 and (trend_1d == "UP" or tkind == "SWEEP") and (s == "BTC_USDT" or rs >= 0.0 or (tkind == "SWEEP" and trend_1d == "UP"))
-            allow_short = tdir == "SHORT" and ss >= 4 and (trend_1d == "DOWN" or tkind == "SWEEP") and (s == "BTC_USDT" or rs <= 0.0 or (tkind == "SWEEP" and trend_1d == "DOWN"))
+            allow_long = tdir == "LONG" and sl >= 4 and (trend_1d == "UP" or tkind == "SWEEP") and (s == "BTC_USDT" or rs >= 0.0)
+            allow_short = tdir == "SHORT" and ss >= 4 and (trend_1d == "DOWN" or tkind == "SWEEP") and (s == "BTC_USDT" or rs <= 0.0)
             if not (allow_long or allow_short):
                 i += 1
                 continue
@@ -140,37 +140,54 @@ def run_backtest():
                 i += 1
                 continue
 
-            tp = entry + risk_dist * RR_TARGET if allow_long else entry - risk_dist * RR_TARGET
+            tp1 = entry + risk_dist if allow_long else entry - risk_dist
+            tp2 = entry + risk_dist * 2.0 if allow_long else entry - risk_dist * 2.0
             risk_usd = balance * RISK_PER_TRADE
             pos_usd = risk_usd / (risk_dist / entry)
             fee_usd = pos_usd * FEE_ROUNDTRIP
 
+            tp1_hit = False
+            cur_stop = stop
             outcome = None
             j = i + 1
             while j < len(c4h) and j <= i + 42:
                 bar = c4h[j]
                 if allow_long:
-                    if bar["low"] <= stop:
-                        outcome = "LOSS"
+                    if bar["low"] <= cur_stop:
+                        outcome = "BE_WIN" if tp1_hit else "LOSS"
                         break
-                    if bar["high"] >= tp:
+                    if not tp1_hit and bar["high"] >= tp1:
+                        tp1_hit = True
+                        cur_stop = entry
+                    if bar["high"] >= tp2:
                         outcome = "WIN"
                         break
                 else:
-                    if bar["high"] >= stop:
-                        outcome = "LOSS"
+                    if bar["high"] >= cur_stop:
+                        outcome = "BE_WIN" if tp1_hit else "LOSS"
                         break
-                    if bar["low"] <= tp:
+                    if not tp1_hit and bar["low"] <= tp1:
+                        tp1_hit = True
+                        cur_stop = entry
+                    if bar["low"] <= tp2:
                         outcome = "WIN"
                         break
                 j += 1
 
             if outcome == "WIN":
-                pnl = risk_usd * RR_TARGET - fee_usd
+                # 50% по +1R + 50% по +2R = +1.5R
+                pnl = risk_usd * 1.5 - fee_usd
                 balance += pnl
                 wins += 1
                 total_wins += 1
                 gross_profit += pnl
+            elif outcome == "BE_WIN":
+                # 50% по +1R + 50% в БУ (0R) = +0.5R
+                pnl = risk_usd * 0.5 - fee_usd
+                balance += pnl
+                be_wins += 1
+                total_be += 1
+                gross_profit += max(pnl, 0)
             elif outcome == "LOSS":
                 pnl = -risk_usd - fee_usd
                 balance += pnl
@@ -186,14 +203,14 @@ def run_backtest():
             max_dd = max(max_dd, dd)
             i = j + 1
 
-        tot = wins + losses
-        wr = (wins / tot * 100) if tot else 0.0
-        lines.append(f"• <b>{s.replace('_', '')}</b>: сделок {tot} (✅ {wins} / ❌ {losses}) | WR {wr:.1f}%")
+        tot = wins + be_wins + losses
+        wr = ((wins + be_wins) / tot * 100) if tot else 0.0
+        lines.append(f"• <b>{s.replace('_', '')}</b>: {tot} (🎯{wins} / 🛡️{be_wins} / ❌{losses}) | Плюс: {wr:.1f}%")
 
-    total_trades = total_wins + total_losses
-    total_wr = (total_wins / total_trades * 100) if total_trades else 0.0
+    total_trades = total_wins + total_be + total_losses
+    total_wr = ((total_wins + total_be) / total_trades * 100) if total_trades else 0.0
     pf = (gross_profit / gross_loss) if gross_loss > 0 else 0.0
-    lines.append(f"\n<b>ИТОГО:</b> сделок {total_trades} | WinRate: <b>{total_wr:.1f}%</b> | PF: <b>{pf:.2f}</b>")
+    lines.append(f"\n<b>ИТОГО:</b> сделок {total_trades} | В плюс: <b>{total_wr:.1f}%</b> | PF: <b>{pf:.2f}</b>")
     lines.append(f"Макс. просадка: <code>-{max_dd:.1f}%</code> | Баланс: <code>${balance:.2f}</code> (из ${START_BALANCE:.0f})")
 
     report = "\n".join(lines)
