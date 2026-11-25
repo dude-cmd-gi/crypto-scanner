@@ -473,20 +473,26 @@ def run_once():
     btc7 = perf["BTC_USDT"]
     btc_price = daily_map["BTC_USDT"][-1]["close"]
 
-    if nsent == "SHOCK" or news["pause_longs"] or news["pause_shorts"]:
-        risk_parts = []
-        if news["pause_longs"]:
-            risk_parts.append("опасно держать открытые LONG без стопа (новые лонги на паузе)")
-        if news["pause_shorts"]:
-            risk_parts.append("опасно держать открытые SHORT без стопа (новые шорты на паузе)")
-        risk_line = "; ".join(risk_parts) or "повышенная волатильность, проверь открытые позиции"
-        alert_msg = (
-            f"🚨 <b>МАКРО-АЛЕРТ ({nsent})</b>\n"
-            f"📰 {nsum}\n"
-            f"⚠️ <b>Действие:</b> {risk_line}\n"
-            f"• BTC сейчас: <code>{btc_price:.2f}</code>"
-        )
-        send_tg_text(alert_msg, chat_ids)
+    # Анти-спам для макро-алертов: шлём только при SHOCK и не чаще раза в 6 часов (если не сменился тип риска)
+    if nsent == "SHOCK" and not (FORCE_SUMMARY or IS_MORNING):
+        alert_key = f"{int(news['pause_longs'])}_{int(news['pause_shorts'])}"
+        last_alert = state.get("_last_macro_alert", {})
+        cooldown_passed = (now_ts - last_alert.get("ts", 0)) >= 6 * 3600
+        if cooldown_passed or last_alert.get("key") != alert_key:
+            risk_parts = []
+            if news["pause_longs"]:
+                risk_parts.append("опасно держать открытые LONG без стопа (новые лонги на паузе)")
+            if news["pause_shorts"]:
+                risk_parts.append("опасно держать открытые SHORT без стопа (новые шорты на паузе)")
+            risk_line = "; ".join(risk_parts) or "повышенная волатильность, проверь открытые позиции"
+            alert_msg = (
+                f"🚨 <b>МАКРО-АЛЕРТ ({nsent})</b>\n"
+                f"📰 {nsum}\n"
+                f"⚠️ <b>Действие:</b> {risk_line}\n"
+                f"• BTC сейчас: <code>{btc_price:.2f}</code>"
+            )
+            send_tg_text(alert_msg, chat_ids)
+            state["_last_macro_alert"] = {"ts": now_ts, "key": alert_key}
 
     header = "<b>☀️ Утренняя сводка v2.3 (09:00 МСК)</b>" if IS_MORNING else "<b>Облачная сводка сканера v2.3</b>"
     summary = [header, f"📰 <b>Новости ({nsent}):</b> {nsum}"]
