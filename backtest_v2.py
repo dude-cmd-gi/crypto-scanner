@@ -1,5 +1,5 @@
 """
-Бэктест стратегии бота v2.5 на реальных исторических свечах Gate.io:
+Бэктест стратегии бота v2.6 на реальных исторических свечах Gate.io:
 - Правила v2.3 (строго по силе к BTC) + фильтр позднего входа от FVG
 - Двухступенчатый выход: TP1 (1:1) фиксация 50% + перенос стопа в безубыток (БУ), TP2 (1:2) для остатка 50%
 """
@@ -56,7 +56,7 @@ def calc_seasonality_at(daily, idx, horizon=10):
     return "LONG" if m >= 3.0 else "SHORT" if m <= -3.0 else "NEUTRAL"
 
 
-def detect_4h_at(c4h, idx):
+def detect_4h_at(c4h, idx, trend_1d="DOWN", rs=0.0, is_btc=False):
     last = c4h[idx]
     price = last["close"]
     rng = max(last["high"] - last["low"], 1e-9)
@@ -80,6 +80,19 @@ def detect_4h_at(c4h, idx):
         if c3["high"] < c1["low"] and last["high"] >= c3["high"] and last["close"] <= c1["low"] and bear_react:
             if c3["high"] * 0.990 <= price <= c1["low"] * 1.005:
                 return "SHORT", "FVG", max(last["high"], c1["low"]) * 1.012
+
+    if not is_btc:
+        prev4 = c4h[idx - 4:idx]
+        local_low = min(c["low"] for c in prev4)
+        local_high = max(c["high"] for c in prev4)
+        if trend_1d == "DOWN" and rs <= -5.0 and last["close"] < last["open"] and last["close"] < local_low:
+            stop_px = max(c["high"] for c in c4h[idx - 2:idx + 1]) * 1.005
+            if ((stop_px - price) / price) <= 0.06:
+                return "SHORT", "BREAK", stop_px
+        if trend_1d == "UP" and rs >= 5.0 and last["close"] > last["open"] and last["close"] > local_high:
+            stop_px = min(c["low"] for c in c4h[idx - 2:idx + 1]) * 0.995
+            if ((price - stop_px) / price) <= 0.06:
+                return "LONG", "BREAK", stop_px
     return None, None, None
 
 
@@ -95,7 +108,7 @@ def run_backtest():
     gross_profit, gross_loss = 0.0, 0.0
 
     lines = [
-        f"<b>📊 Бэктест стратегии v2.5 (~165 дней 4H)</b>",
+        f"<b>📊 Бэктест стратегии v2.6 (~165 дней 4H)</b>",
         f"Старт: <code>${START_BALANCE:.0f}</code> | TP1 1:1 (50% → БУ) + TP2 1:2\n",
     ]
     for s in SYMBOLS:
@@ -121,7 +134,7 @@ def run_backtest():
             btc_7d = (btc_daily[b_idx]["close"] - btc_daily[b_idx - 7]["close"]) / btc_daily[b_idx - 7]["close"] * 100
             rs = perf_7d - btc_7d
 
-            tdir, tkind, stop = detect_4h_at(c4h, i)
+            tdir, tkind, stop = detect_4h_at(c4h, i, trend_1d, rs, s == 'BTC_USDT')
             if not tdir or not stop:
                 i += 1
                 continue
