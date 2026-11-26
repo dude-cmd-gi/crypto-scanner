@@ -274,7 +274,7 @@ def risk_manager_review(name, direction, price, stop, c4h, tdesc, trend_1d, ema2
         return {
             "approved": True,
             "confidence": 6,
-            "bull_case": "Прошёл жёсткие количественные фильтры v2.5",
+            "bull_case": "Прошёл жёсткие количественные фильтры v2.6",
             "bear_case": f"ИИ риск-менеджер временно недоступен ({status}) — проверь график вручную",
             "verdict_ru": "Допуск по базовым фильтрам (проверь вручную)",
         }
@@ -394,10 +394,12 @@ def make_grid_chart(daily_map):
     return buf
 
 
-def detect_4h(c4h):
+def detect_4h(c4h, trend_1d="DOWN", rs=0.0, is_btc=False):
     """
-    v2.5: подтверждение реакции на закрытой 4H-свече + защита от позднего входа
-    (не входить, если текущая цена уже улетела дальше 1% от границы имбаланса).
+    v2.6: 3 триггера на закрытой 4H-свече:
+    1) SWEEP (пере'low / пере'high) с выкупом/продавливанием
+    2) FVG (ре-тест имбаланса с реакцией и защитой от позднего входа <= 1%)
+    3) BREAKDOWN / BREAKOUT (слом локальной 4H-структуры для явных аутсайдеров/лидеров |К BTC| >= 5% по 1D-тренду)
     """
     last = c4h[-2]
     price = c4h[-1]["close"]
@@ -416,14 +418,26 @@ def detect_4h(c4h):
 
     for i in range(len(c4h) - 3, len(c4h) - 14, -1):
         c1, c3 = c4h[i - 2], c4h[i]
-        # Бычий FVG + реакция + текущая цена не улетела выше зоны больше чем на 1.0%
         if c3["low"] > c1["high"] and last["low"] <= c3["low"] and last["close"] >= c1["high"] and bull_react:
             if c1["high"] * 0.995 <= price <= c3["low"] * 1.010:
                 return "LONG", "FVG", f"Отскок от бычьего имбаланса ({c1['high']:.2f}-{c3['low']:.2f})", min(last["low"], c1["high"]) * 0.988
-        # Медвежий FVG + реакция + текущая цена не улетела ниже зоны больше чем на 1.0%
         if c3["high"] < c1["low"] and last["high"] >= c3["high"] and last["close"] <= c1["low"] and bear_react:
             if c3["high"] * 0.990 <= price <= c1["low"] * 1.005:
                 return "SHORT", "FVG", f"Отбой от медвежьего имбаланса ({c3['high']:.2f}-{c1['low']:.2f})", max(last["high"], c1["low"]) * 1.012
+
+    # 3-й триггер v2.6: слом локальной 4H-структуры для явных аутсайдеров/лидеров (|К BTC| >= 5%)
+    if not is_btc:
+        prev4 = c4h[-6:-2]
+        local_low = min(c["low"] for c in prev4)
+        local_high = max(c["high"] for c in prev4)
+        if trend_1d == "DOWN" and rs <= -5.0 and last["close"] < last["open"] and last["close"] < local_low:
+            stop_px = max(c["high"] for c in c4h[-4:-1]) * 1.005
+            if price >= last["close"] * 0.985 and ((stop_px - price) / price) <= 0.06:
+                return "SHORT", "BREAK", f"Слом 4H-структуры вниз (< {local_low:.2f}, аутсайдер к BTC)", stop_px
+        if trend_1d == "UP" and rs >= 5.0 and last["close"] > last["open"] and last["close"] > local_high:
+            stop_px = min(c["low"] for c in c4h[-4:-1]) * 0.995
+            if price <= last["close"] * 1.015 and ((price - stop_px) / price) <= 0.06:
+                return "LONG", "BREAK", f"Пробой 4H-структуры вверх (> {local_high:.2f}, лидер к BTC)", stop_px
 
     return None, None, "Нет подтверждённого триггера на 4H", None
 
@@ -507,7 +521,7 @@ def run_once():
             send_tg_text(alert_msg, chat_ids)
             state["_last_macro_alert"] = {"ts": now_ts, "key": alert_key}
 
-    header = "<b>☀️ Утренняя сводка v2.5 (09:00 МСК)</b>" if IS_MORNING else "<b>Облачная сводка сканера v2.5</b>"
+    header = "<b>☀️ Утренняя сводка v2.6 (09:00 МСК)</b>" if IS_MORNING else "<b>Облачная сводка сканера v2.6</b>"
     summary = [header, f"📰 <b>Новости ({nsent}):</b> {nsum}"]
     if cal_note:
         summary.append(f"📅 <b>Календарь:</b> {cal_note}")
@@ -522,10 +536,10 @@ def run_once():
         trend_1d = "UP" if price >= ema20 else "DOWN"
         sdir, sval = calc_seasonality(daily_map[s], 10)
         rs = perf[s] - btc7
-        tdir, tkind, tdesc, stop = detect_4h(c4h)
+        tdir, tkind, tdesc, stop = detect_4h(c4h, trend_1d, rs, s == 'BTC_USDT')
         name = s.replace("_", "")
 
-        # Сопровождение открытого колла v2.5: TP1 (1:1) -> БУ, TP2 (1:2), SL/БУ и алерт разворота (Pivot)
+        # Сопровождение открытого колла v2.6: TP1 (1:1) -> БУ, TP2 (1:2), SL/БУ и алерт разворота (Pivot)
         active = state.get(name)
         if active:
             a_dir = active["dir"]
@@ -609,15 +623,17 @@ def run_once():
         )
 
         if active and candidate == active["dir"]:
-            label_ru = "Лонг" if candidate == "LONG" else "Шорт"
-            pnl_pct = ((price - active["entry"]) / active["entry"] * 100) * (1 if candidate == "LONG" else -1)
-            stop_tag = "БУ" if active.get("tp1_hit") else "Стоп"
-            send_tg_text(
-                f"✅ <b>{label_ru} по {name} всё ещё актуален</b>\n"
-                f"Сейчас: <code>{price:.2f}</code> ({pnl_pct:+.2f}% от входа) | {stop_tag}: <code>{active['stop']:.2f}</code> | TP2: <code>{active.get('tp2', active.get('tp', 0)):.2f}</code>",
-                chat_ids,
-                active.get("msg_ids", {}),
-            )
+            if (now_ts - active.get("last_remind_ts", 0)) >= 4 * 3600:
+                active["last_remind_ts"] = now_ts
+                label_ru = "Лонг" if candidate == "LONG" else "Шорт"
+                pnl_pct = ((price - active["entry"]) / active["entry"] * 100) * (1 if candidate == "LONG" else -1)
+                stop_tag = "БУ" if active.get("tp1_hit") else "Стоп"
+                send_tg_text(
+                    f"✅ <b>{label_ru} по {name} всё ещё актуален</b>\n"
+                    f"Сейчас: <code>{price:.2f}</code> ({pnl_pct:+.2f}% от входа) | {stop_tag}: <code>{active['stop']:.2f}</code> | TP2: <code>{active.get('tp2', active.get('tp', 0)):.2f}</code>",
+                    chat_ids,
+                    active.get("msg_ids", {}),
+                )
             calls += 1
             continue
 
@@ -666,7 +682,7 @@ def run_once():
         if rejected_notes:
             summary.append("\n" + "\n".join(rejected_notes))
         elif calls == 0:
-            summary.append("\nСильных коллов по фильтрам v2.5 сейчас нет — сканер следит 24/7.")
+            summary.append("\nСильных коллов по фильтрам v2.6 сейчас нет — сканер следит 24/7.")
         send_tg_photo(make_grid_chart(daily_map), "\n".join(summary), chat_ids)
 
 
