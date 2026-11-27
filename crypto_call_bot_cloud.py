@@ -498,6 +498,8 @@ def run_once():
         perf[s] = (d[-1]["close"] - d[-8]["close"]) / d[-8]["close"] * 100
     btc7 = perf["BTC_USDT"]
     btc_price = daily_map["BTC_USDT"][-1]["close"]
+    btc_ema20 = calc_ema([c["close"] for c in daily_map["BTC_USDT"][-60:]], 20)
+    btc_trend_1d = "UP" if btc_price >= btc_ema20 else "DOWN"
 
     # Анти-спам макро-алертов: только SHOCK, не чаще раза в 6 часов, не дублировать со сводкой
     if nsent == "SHOCK" and not (FORCE_SUMMARY or IS_MORNING):
@@ -507,9 +509,15 @@ def run_once():
         if cooldown_passed or last_alert.get("key") != alert_key:
             risk_parts = []
             if news["pause_longs"]:
-                risk_parts.append("опасно держать открытые LONG без стопа (новые лонги на паузе)")
+                if btc_trend_1d == "DOWN":
+                    risk_parts.append("опасно держать LONG без стопа (лонги на паузе); т.к. 1D: DOWN — можно искать ранний SHORT при сломе на 15m/1H")
+                else:
+                    risk_parts.append("опасно держать открытые LONG без стопа (новые лонги на паузе)")
             if news["pause_shorts"]:
-                risk_parts.append("опасно держать открытые SHORT без стопа (новые шорты на паузе)")
+                if btc_trend_1d == "UP":
+                    risk_parts.append("опасно держать SHORT без стопа (шорты на паузе); т.к. 1D: UP — можно искать ранний LONG при подтверждении на 15m/1H")
+                else:
+                    risk_parts.append("опасно держать открытые SHORT без стопа (новые шорты на паузе)")
             risk_line = "; ".join(risk_parts) or "повышенная волатильность, проверь открытые позиции"
             cal_line = f"\n📅 <b>Календарь:</b> {cal_note}" if cal_note else ""
             alert_msg = (
