@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from statistics import median
 import requests
 
-SYMBOLS = ["BTC_USDT", "ETH_USDT", "SOL_USDT", "ZEC_USDT", "XRP_USDT", "HYPE_USDT"]
+SYMBOLS = ["BTC_USDT", "ETH_USDT", "SOL_USDT", "ZEC_USDT", "XRP_USDT"]
 GATE_URL = "https://api.gateio.ws/api/v4"
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
@@ -113,7 +113,7 @@ def run_backtest():
     gross_profit, gross_loss = 0.0, 0.0
 
     lines = [
-        "<b>📊 Бэктест v2.6 (6 монет: +XRP, +HYPE)</b>",
+        "<b>📊 Бэктест v2.6 (5 монет: +XRP)</b>",
         f"Старт: <code>${START_BALANCE:.0f}</code> | 1D EMA20 | TP1 1:1 → БУ\n",
     ]
     for s in SYMBOLS:
