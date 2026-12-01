@@ -1,7 +1,6 @@
 """
-Бэктест стратегии бота v2.6 на реальных исторических свечах Gate.io:
-- Правила v2.3 (строго по силе к BTC) + фильтр позднего входа от FVG
-- Двухступенчатый выход: TP1 (1:1) фиксация 50% + перенос стопа в безубыток (БУ), TP2 (1:2) для остатка 50%
+A/B Бэктест: сравнение фильтра 1D EMA20 (v2.6) vs 4H EMA50 (v2.7)
+на одних и тех же реальных исторических свечах Gate.io (~165 дней 4H).
 """
 import os
 from datetime import datetime, timezone
@@ -13,7 +12,7 @@ GATE_URL = "https://api.gateio.ws/api/v4"
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
 START_BALANCE = 500.0   # Стартовый депозит ($500)
-RISK_PER_TRADE = 0.02   # Риск 2% ($10) на одну сделку
+RISK_PER_TRADE = 0.02   # Риск 2% на сделку
 FEE_ROUNDTRIP = 0.0012  # Комиссия вход+выход (~0.12%)
 
 
@@ -56,7 +55,7 @@ def calc_seasonality_at(daily, idx, horizon=10):
     return "LONG" if m >= 3.0 else "SHORT" if m <= -3.0 else "NEUTRAL"
 
 
-def detect_4h_at(c4h, idx, trend_1d="DOWN", rs=0.0, is_btc=False):
+def detect_4h_at(c4h, idx, trend="DOWN", rs=0.0, is_btc=False):
     last = c4h[idx]
     price = last["close"]
     rng = max(last["high"] - last["low"], 1e-9)
@@ -85,39 +84,33 @@ def detect_4h_at(c4h, idx, trend_1d="DOWN", rs=0.0, is_btc=False):
         prev4 = c4h[idx - 4:idx]
         local_low = min(c["low"] for c in prev4)
         local_high = max(c["high"] for c in prev4)
-        if trend_1d == "DOWN" and rs <= -5.0 and last["close"] < last["open"] and last["close"] < local_low:
+        if trend == "DOWN" and rs <= -5.0 and last["close"] < last["open"] and last["close"] < local_low:
             stop_px = max(c["high"] for c in c4h[idx - 2:idx + 1]) * 1.005
             if ((stop_px - price) / price) <= 0.06:
                 return "SHORT", "BREAK", stop_px
-        if trend_1d == "UP" and rs >= 5.0 and last["close"] > last["open"] and last["close"] > local_high:
+        if trend == "UP" and rs >= 5.0 and last["close"] > last["open"] and last["close"] > local_high:
             stop_px = min(c["low"] for c in c4h[idx - 2:idx + 1]) * 0.995
             if ((price - stop_px) / price) <= 0.06:
                 return "LONG", "BREAK", stop_px
     return None, None, None
 
 
-def run_backtest():
-    daily_map = {s: fetch_klines(s, "1d", 1000) for s in SYMBOLS}
-    c4h_map = {s: fetch_klines(s, "4h", 1000) for s in SYMBOLS}
-
+def simulate(daily_map, c4h_map, trend_mode="1D_EMA20"):
     btc_daily = daily_map["BTC_USDT"]
     balance = START_BALANCE
     peak = START_BALANCE
     max_dd = 0.0
     total_wins, total_be, total_losses = 0, 0, 0
     gross_profit, gross_loss = 0.0, 0.0
+    per_coin = []
 
-    lines = [
-        f"<b>📊 Бэктест стратегии v2.6 (~165 дней 4H)</b>",
-        f"Старт: <code>${START_BALANCE:.0f}</code> | TP1 1:1 (50% → БУ) + TP2 1:2\n",
-    ]
     for s in SYMBOLS:
         c4h = c4h_map[s]
         daily = daily_map[s]
         d_ts = [c["ts"] for c in daily]
         btc_ts = [c["ts"] for c in btc_daily]
         wins, be_wins, losses = 0, 0, 0
-        i = 25
+        i = 60  # нужно >= 50 свечей для 4H EMA50
         while i < len(c4h) - 2:
             ts = c4h[i]["ts"]
             d_idx = max((k for k, t in enumerate(d_ts) if t <= ts), default=0)
@@ -127,23 +120,27 @@ def run_backtest():
                 continue
 
             entry = c4h[i]["close"]
-            ema20 = calc_ema([c["close"] for c in daily[d_idx - 59:d_idx + 1]], 20)
-            trend_1d = "UP" if entry >= ema20 else "DOWN"
+            if trend_mode == "4H_EMA50":
+                ema_val = calc_ema([c["close"] for c in c4h[i - 59:i + 1]], 50)
+            else:
+                ema_val = calc_ema([c["close"] for c in daily[d_idx - 59:d_idx + 1]], 20)
+            trend = "UP" if entry >= ema_val else "DOWN"
+
             sdir = calc_seasonality_at(daily, d_idx, 10)
             perf_7d = (daily[d_idx]["close"] - daily[d_idx - 7]["close"]) / daily[d_idx - 7]["close"] * 100
             btc_7d = (btc_daily[b_idx]["close"] - btc_daily[b_idx - 7]["close"]) / btc_daily[b_idx - 7]["close"] * 100
             rs = perf_7d - btc_7d
 
-            tdir, tkind, stop = detect_4h_at(c4h, i, trend_1d, rs, s == 'BTC_USDT')
+            tdir, tkind, stop = detect_4h_at(c4h, i, trend, rs, s == "BTC_USDT")
             if not tdir or not stop:
                 i += 1
                 continue
 
-            sl = (2 if tdir == "LONG" else 0) + (1 if trend_1d == "UP" else 0) + (1 if sdir == "LONG" else 0) + (1 if s != "BTC_USDT" and rs > 2.0 else 0)
-            ss = (2 if tdir == "SHORT" else 0) + (1 if trend_1d == "DOWN" else 0) + (1 if sdir == "SHORT" else 0) + (1 if s != "BTC_USDT" and rs < -2.0 else 0)
+            sl = (2 if tdir == "LONG" else 0) + (1 if trend == "UP" else 0) + (1 if sdir == "LONG" else 0) + (1 if s != "BTC_USDT" and rs > 2.0 else 0)
+            ss = (2 if tdir == "SHORT" else 0) + (1 if trend == "DOWN" else 0) + (1 if sdir == "SHORT" else 0) + (1 if s != "BTC_USDT" and rs < -2.0 else 0)
 
-            allow_long = tdir == "LONG" and sl >= 4 and (trend_1d == "UP" or tkind == "SWEEP") and (s == "BTC_USDT" or rs >= 0.0)
-            allow_short = tdir == "SHORT" and ss >= 4 and (trend_1d == "DOWN" or tkind == "SWEEP") and (s == "BTC_USDT" or rs <= 0.0)
+            allow_long = tdir == "LONG" and sl >= 4 and (trend == "UP" or tkind == "SWEEP") and (s == "BTC_USDT" or rs >= 0.0)
+            allow_short = tdir == "SHORT" and ss >= 4 and (trend == "DOWN" or tkind == "SWEEP") and (s == "BTC_USDT" or rs <= 0.0)
             if not (allow_long or allow_short):
                 i += 1
                 continue
@@ -188,14 +185,12 @@ def run_backtest():
                 j += 1
 
             if outcome == "WIN":
-                # 50% по +1R + 50% по +2R = +1.5R
                 pnl = risk_usd * 1.5 - fee_usd
                 balance += pnl
                 wins += 1
                 total_wins += 1
                 gross_profit += pnl
             elif outcome == "BE_WIN":
-                # 50% по +1R + 50% в БУ (0R) = +0.5R
                 pnl = risk_usd * 0.5 - fee_usd
                 balance += pnl
                 be_wins += 1
@@ -218,14 +213,40 @@ def run_backtest():
 
         tot = wins + be_wins + losses
         wr = ((wins + be_wins) / tot * 100) if tot else 0.0
-        lines.append(f"• <b>{s.replace('_', '')}</b>: {tot} (🎯{wins} / 🛡️{be_wins} / ❌{losses}) | Плюс: {wr:.1f}%")
+        per_coin.append(f"• {s.replace('_', '')}: {tot} (🎯{wins}/🛡️{be_wins}/❌{losses}) | {wr:.1f}%")
 
-    total_trades = total_wins + total_be + total_losses
-    total_wr = ((total_wins + total_be) / total_trades * 100) if total_trades else 0.0
+    trades = total_wins + total_be + total_losses
+    wr_all = ((total_wins + total_be) / trades * 100) if trades else 0.0
     pf = (gross_profit / gross_loss) if gross_loss > 0 else 0.0
-    lines.append(f"\n<b>ИТОГО:</b> сделок {total_trades} | В плюс: <b>{total_wr:.1f}%</b> | PF: <b>{pf:.2f}</b>")
-    lines.append(f"Макс. просадка: <code>-{max_dd:.1f}%</code> | Баланс: <code>${balance:.2f}</code> (из ${START_BALANCE:.0f})")
+    return {
+        "trades": trades,
+        "wr": wr_all,
+        "pf": pf,
+        "dd": max_dd,
+        "balance": balance,
+        "per_coin": per_coin,
+    }
 
+
+def run_ab_test():
+    daily_map = {s: fetch_klines(s, "1d", 1000) for s in SYMBOLS}
+    c4h_map = {s: fetch_klines(s, "4h", 1000) for s in SYMBOLS}
+
+    res_1d = simulate(daily_map, c4h_map, "1D_EMA20")
+    res_4h = simulate(daily_map, c4h_map, "4H_EMA50")
+
+    lines = [
+        "<b>🔬 A/B Бэктест: 1D EMA20 vs 4H EMA50 (~160 дней)</b>\n",
+        f"<b>A) Текущий (1D EMA20):</b>",
+        f"Сделок: {res_1d['trades']} | В плюс: <b>{res_1d['wr']:.1f}%</b> | PF: <b>{res_1d['pf']:.2f}</b>",
+        f"Просадка: <code>-{res_1d['dd']:.1f}%</code> | Баланс: <code>${res_1d['balance']:.2f}</code>",
+        *res_1d["per_coin"],
+        "",
+        f"<b>B) Быстрый (4H EMA50):</b>",
+        f"Сделок: {res_4h['trades']} | В плюс: <b>{res_4h['wr']:.1f}%</b> | PF: <b>{res_4h['pf']:.2f}</b>",
+        f"Просадка: <code>-{res_4h['dd']:.1f}%</code> | Баланс: <code>${res_4h['balance']:.2f}</code>",
+        *res_4h["per_coin"],
+    ]
     report = "\n".join(lines)
     print(report)
     if TG_BOT_TOKEN and TG_CHAT_ID:
@@ -238,4 +259,4 @@ def run_backtest():
 
 
 if __name__ == "__main__":
-    run_backtest()
+    run_ab_test()
