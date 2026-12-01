@@ -113,10 +113,12 @@ def run_backtest():
     gross_profit, gross_loss = 0.0, 0.0
 
     lines = [
-        "<b>📊 Бэктест v2.6 (5 монет: +XRP)</b>",
+        "<b>📊 Бэктест v2.6 (4 альта: ETH/SOL/ZEC/XRP, BTC=ориентир)</b>",
         f"Старт: <code>${START_BALANCE:.0f}</code> | 1D EMA20 | TP1 1:1 → БУ\n",
     ]
     for s in SYMBOLS:
+        if s == "BTC_USDT":
+            continue  # BTC только как ориентир для силы альтов
         if s not in c4h_map:
             lines.append(f"• <b>{s.replace('_', '')}</b>: нет данных на Gate.io")
             continue
