@@ -626,18 +626,20 @@ def run_once():
             ss += 1
 
         allow_long = (
-            tdir == "LONG"
+            s != "BTC_USDT"
+            and tdir == "LONG"
             and sl >= 4
             and not news["pause_longs"]
             and (trend_1d == "UP" or tkind == "SWEEP")
-            and (s == "BTC_USDT" or rs >= 0.0)
+            and rs >= 0.0
         )
         allow_short = (
-            tdir == "SHORT"
+            s != "BTC_USDT"
+            and tdir == "SHORT"
             and ss >= 4
             and not news["pause_shorts"]
             and (trend_1d == "DOWN" or tkind == "SWEEP")
-            and (s == "BTC_USDT" or rs <= 0.0)
+            and rs <= 0.0
         )
         candidate = "LONG" if allow_long else "SHORT" if allow_short else None
         summary.append(
