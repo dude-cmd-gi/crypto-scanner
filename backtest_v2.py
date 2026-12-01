@@ -1,13 +1,13 @@
 """
-A/B Бэктест: сравнение фильтра 1D EMA20 (v2.6) vs 4H EMA50 (v2.7)
-на одних и тех же реальных исторических свечах Gate.io (~165 дней 4H).
+Бэктест стратегии бота v2.6 (1D EMA20 + TP1 1:1 -> БУ + слом 4H-структуры)
+на 6 монетах: BTC, ETH, SOL, ZEC, XRP, HYPE (~160 дней 4H на Gate.io).
 """
 import os
 from datetime import datetime, timezone
 from statistics import median
 import requests
 
-SYMBOLS = ["BTC_USDT", "ETH_USDT", "SOL_USDT", "ZEC_USDT"]
+SYMBOLS = ["BTC_USDT", "ETH_USDT", "SOL_USDT", "ZEC_USDT", "XRP_USDT", "HYPE_USDT"]
 GATE_URL = "https://api.gateio.ws/api/v4"
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
@@ -95,52 +95,64 @@ def detect_4h_at(c4h, idx, trend="DOWN", rs=0.0, is_btc=False):
     return None, None, None
 
 
-def simulate(daily_map, c4h_map, trend_mode="1D_EMA20"):
+def run_backtest():
+    daily_map, c4h_map = {}, {}
+    skipped = []
+    for s in SYMBOLS:
+        try:
+            daily_map[s] = fetch_klines(s, "1d", 1000)
+            c4h_map[s] = fetch_klines(s, "4h", 1000)
+        except Exception as e:
+            skipped.append(f"{s} ({type(e).__name__})")
+
     btc_daily = daily_map["BTC_USDT"]
     balance = START_BALANCE
     peak = START_BALANCE
     max_dd = 0.0
     total_wins, total_be, total_losses = 0, 0, 0
     gross_profit, gross_loss = 0.0, 0.0
-    per_coin = []
 
+    lines = [
+        "<b>📊 Бэктест v2.6 (6 монет: +XRP, +HYPE)</b>",
+        f"Старт: <code>${START_BALANCE:.0f}</code> | 1D EMA20 | TP1 1:1 → БУ\n",
+    ]
     for s in SYMBOLS:
+        if s not in c4h_map:
+            lines.append(f"• <b>{s.replace('_', '')}</b>: нет данных на Gate.io")
+            continue
         c4h = c4h_map[s]
         daily = daily_map[s]
         d_ts = [c["ts"] for c in daily]
         btc_ts = [c["ts"] for c in btc_daily]
         wins, be_wins, losses = 0, 0, 0
-        i = 60  # нужно >= 50 свечей для 4H EMA50
+        i = 25
         while i < len(c4h) - 2:
             ts = c4h[i]["ts"]
             d_idx = max((k for k, t in enumerate(d_ts) if t <= ts), default=0)
             b_idx = max((k for k, t in enumerate(btc_ts) if t <= ts), default=0)
-            if d_idx < 60 or b_idx < 10:
+            if d_idx < 30 or b_idx < 10:
                 i += 1
                 continue
 
             entry = c4h[i]["close"]
-            if trend_mode == "4H_EMA50":
-                ema_val = calc_ema([c["close"] for c in c4h[i - 59:i + 1]], 50)
-            else:
-                ema_val = calc_ema([c["close"] for c in daily[d_idx - 59:d_idx + 1]], 20)
-            trend = "UP" if entry >= ema_val else "DOWN"
-
+            ema_slice = [c["close"] for c in daily[max(0, d_idx - 59):d_idx + 1]]
+            ema20 = calc_ema(ema_slice, 20)
+            trend_1d = "UP" if entry >= ema20 else "DOWN"
             sdir = calc_seasonality_at(daily, d_idx, 10)
             perf_7d = (daily[d_idx]["close"] - daily[d_idx - 7]["close"]) / daily[d_idx - 7]["close"] * 100
             btc_7d = (btc_daily[b_idx]["close"] - btc_daily[b_idx - 7]["close"]) / btc_daily[b_idx - 7]["close"] * 100
             rs = perf_7d - btc_7d
 
-            tdir, tkind, stop = detect_4h_at(c4h, i, trend, rs, s == "BTC_USDT")
+            tdir, tkind, stop = detect_4h_at(c4h, i, trend_1d, rs, s == "BTC_USDT")
             if not tdir or not stop:
                 i += 1
                 continue
 
-            sl = (2 if tdir == "LONG" else 0) + (1 if trend == "UP" else 0) + (1 if sdir == "LONG" else 0) + (1 if s != "BTC_USDT" and rs > 2.0 else 0)
-            ss = (2 if tdir == "SHORT" else 0) + (1 if trend == "DOWN" else 0) + (1 if sdir == "SHORT" else 0) + (1 if s != "BTC_USDT" and rs < -2.0 else 0)
+            sl = (2 if tdir == "LONG" else 0) + (1 if trend_1d == "UP" else 0) + (1 if sdir == "LONG" else 0) + (1 if s != "BTC_USDT" and rs > 2.0 else 0)
+            ss = (2 if tdir == "SHORT" else 0) + (1 if trend_1d == "DOWN" else 0) + (1 if sdir == "SHORT" else 0) + (1 if s != "BTC_USDT" and rs < -2.0 else 0)
 
-            allow_long = tdir == "LONG" and sl >= 4 and (trend == "UP" or tkind == "SWEEP") and (s == "BTC_USDT" or rs >= 0.0)
-            allow_short = tdir == "SHORT" and ss >= 4 and (trend == "DOWN" or tkind == "SWEEP") and (s == "BTC_USDT" or rs <= 0.0)
+            allow_long = tdir == "LONG" and sl >= 4 and (trend_1d == "UP" or tkind == "SWEEP") and (s == "BTC_USDT" or rs >= 0.0)
+            allow_short = tdir == "SHORT" and ss >= 4 and (trend_1d == "DOWN" or tkind == "SWEEP") and (s == "BTC_USDT" or rs <= 0.0)
             if not (allow_long or allow_short):
                 i += 1
                 continue
@@ -213,40 +225,14 @@ def simulate(daily_map, c4h_map, trend_mode="1D_EMA20"):
 
         tot = wins + be_wins + losses
         wr = ((wins + be_wins) / tot * 100) if tot else 0.0
-        per_coin.append(f"• {s.replace('_', '')}: {tot} (🎯{wins}/🛡️{be_wins}/❌{losses}) | {wr:.1f}%")
+        lines.append(f"• <b>{s.replace('_', '')}</b>: {tot} (🎯{wins}/🛡️{be_wins}/❌{losses}) | Плюс: {wr:.1f}%")
 
-    trades = total_wins + total_be + total_losses
-    wr_all = ((total_wins + total_be) / trades * 100) if trades else 0.0
+    total_trades = total_wins + total_be + total_losses
+    total_wr = ((total_wins + total_be) / total_trades * 100) if total_trades else 0.0
     pf = (gross_profit / gross_loss) if gross_loss > 0 else 0.0
-    return {
-        "trades": trades,
-        "wr": wr_all,
-        "pf": pf,
-        "dd": max_dd,
-        "balance": balance,
-        "per_coin": per_coin,
-    }
+    lines.append(f"\n<b>ИТОГО:</b> сделок {total_trades} | В плюс: <b>{total_wr:.1f}%</b> | PF: <b>{pf:.2f}</b>")
+    lines.append(f"Макс. просадка: <code>-{max_dd:.1f}%</code> | Баланс: <code>${balance:.2f}</code> (из ${START_BALANCE:.0f})")
 
-
-def run_ab_test():
-    daily_map = {s: fetch_klines(s, "1d", 1000) for s in SYMBOLS}
-    c4h_map = {s: fetch_klines(s, "4h", 1000) for s in SYMBOLS}
-
-    res_1d = simulate(daily_map, c4h_map, "1D_EMA20")
-    res_4h = simulate(daily_map, c4h_map, "4H_EMA50")
-
-    lines = [
-        "<b>🔬 A/B Бэктест: 1D EMA20 vs 4H EMA50 (~160 дней)</b>\n",
-        f"<b>A) Текущий (1D EMA20):</b>",
-        f"Сделок: {res_1d['trades']} | В плюс: <b>{res_1d['wr']:.1f}%</b> | PF: <b>{res_1d['pf']:.2f}</b>",
-        f"Просадка: <code>-{res_1d['dd']:.1f}%</code> | Баланс: <code>${res_1d['balance']:.2f}</code>",
-        *res_1d["per_coin"],
-        "",
-        f"<b>B) Быстрый (4H EMA50):</b>",
-        f"Сделок: {res_4h['trades']} | В плюс: <b>{res_4h['wr']:.1f}%</b> | PF: <b>{res_4h['pf']:.2f}</b>",
-        f"Просадка: <code>-{res_4h['dd']:.1f}%</code> | Баланс: <code>${res_4h['balance']:.2f}</code>",
-        *res_4h["per_coin"],
-    ]
     report = "\n".join(lines)
     print(report)
     if TG_BOT_TOKEN and TG_CHAT_ID:
@@ -259,4 +245,4 @@ def run_ab_test():
 
 
 if __name__ == "__main__":
-    run_ab_test()
+    run_backtest()
