@@ -17,7 +17,7 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 FORCE_SUMMARY = os.environ.get("FORCE_SUMMARY", "false").lower() == "true"
 IS_MORNING = os.environ.get("IS_MORNING", "false").lower() == "true"
 STATE_FILE = "active_calls.json"
-SYMBOLS = ["BTC_USDT", "ETH_USDT", "SOL_USDT", "ZEC_USDT"]
+SYMBOLS = ["BTC_USDT", "ETH_USDT", "SOL_USDT", "ZEC_USDT", "XRP_USDT", "HYPE_USDT"]
 GATE_URL = "https://api.gateio.ws/api/v4"
 POLYMARKET_URL = "https://gamma-api.polymarket.com/markets"
 NEWS_FEEDS = [
@@ -382,10 +382,18 @@ def make_single_chart(daily, name):
 
 
 def make_grid_chart(daily_map):
-    fig, axes = plt.subplots(len(SYMBOLS), 1, figsize=(8, 2.7 * len(SYMBOLS)), facecolor="#0f1722")
-    for ax, s in zip(axes, SYMBOLS):
-        xs, ys = compute_seasonal_curve(daily_map[s])
-        style_ax(ax, xs, ys, f"{s.replace('_', '')} — Сезонность (жёлтая линия = сегодня)")
+    active_syms = [s for s in SYMBOLS if s in daily_map]
+    cols = 2 if len(active_syms) >= 4 else 1
+    rows = (len(active_syms) + cols - 1) // cols
+    fig, axes = plt.subplots(rows, cols, figsize=(6.2 * cols, 2.8 * rows), facecolor="#0f1722")
+    flat_axes = list(axes.flat) if hasattr(axes, "flat") else [axes]
+    for idx, ax in enumerate(flat_axes):
+        if idx < len(active_syms):
+            s = active_syms[idx]
+            xs, ys = compute_seasonal_curve(daily_map[s])
+            style_ax(ax, xs, ys, f"{s.replace('_', '')} — Сезонность (жёлтая = сегодня)")
+        else:
+            ax.axis("off")
     fig.tight_layout(pad=1.4)
     buf = io.BytesIO()
     fig.savefig(buf, format="png", dpi=130, bbox_inches="tight", facecolor="#0f1722")
@@ -493,9 +501,13 @@ def run_once():
     nsent, nsum, cal_note = news["sentiment"], news["summary_ru"], news.get("calendar_note", "")
     perf, daily_map = {}, {}
     for s in SYMBOLS:
-        d = get_klines(s, "1d", 1000)
-        daily_map[s] = d
-        perf[s] = (d[-1]["close"] - d[-8]["close"]) / d[-8]["close"] * 100
+        try:
+            d = get_klines(s, "1d", 1000)
+            if len(d) >= 10:
+                daily_map[s] = d
+                perf[s] = (d[-1]["close"] - d[-8]["close"]) / d[-8]["close"] * 100
+        except Exception as e:
+            print(f"Пропуск {s} при загрузке 1D: {e}")
     btc7 = perf["BTC_USDT"]
     btc_price = daily_map["BTC_USDT"][-1]["close"]
     btc_ema20 = calc_ema([c["close"] for c in daily_map["BTC_USDT"][-60:]], 20)
@@ -538,6 +550,8 @@ def run_once():
     calls = 0
     rejected_notes = []
     for s in SYMBOLS:
+        if s not in daily_map:
+            continue
         c4h = get_klines(s, "4h", 60)
         price, fund = c4h[-1]["close"], get_funding(s)
         ema20 = calc_ema([c["close"] for c in daily_map[s][-60:]], 20)
