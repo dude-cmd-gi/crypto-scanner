@@ -17,7 +17,7 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 FORCE_SUMMARY = os.environ.get("FORCE_SUMMARY", "false").lower() == "true"
 IS_MORNING = os.environ.get("IS_MORNING", "false").lower() == "true"
 STATE_FILE = "active_calls.json"
-SYMBOLS = ["BTC_USDT", "ETH_USDT", "SOL_USDT", "ZEC_USDT", "XRP_USDT", "HYPE_USDT"]
+SYMBOLS = ["BTC_USDT", "ETH_USDT", "SOL_USDT", "ZEC_USDT", "XRP_USDT"]
 GATE_URL = "https://api.gateio.ws/api/v4"
 POLYMARKET_URL = "https://gamma-api.polymarket.com/markets"
 NEWS_FEEDS = [
