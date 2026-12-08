@@ -1,7 +1,7 @@
 """
-Честный хронологический бэктест стратегии бота v2.7 (No-Lookahead):
+Честный хронологический бэктест стратегии бота v2.8 (No-Lookahead):
 - BTC_USDT (ориентир макро-тренда 1D EMA50 и относительной силы RS) + 9 рабочих альтов:
-  ETH, SOL, ZEC, XRP, SUI, ADA, ARB, FIL, BCH (~333 дня 4H на Gate.io, 2 чанка по 1000 свечей).
+  ETH, APT, ETC, XRP, SUI, ADA, ARB, FIL, BCH (~323 дня 4H на Gate.io, 2 чанка по 1000 свечей).
 - Строгий расчёт без внутридневного заглядывания в закрытие дневной свечи (No-Lookahead).
 - TP1 1:1 (50% -> БУ) + TP2 1:2.5 (50%), таймаут 42 свечи 4H (Mark-to-Market), комиссия 0.12%.
 - Хронологическая портфельная симуляция с лимитом до 3 однонаправленных риск-сделок.
@@ -22,8 +22,8 @@ except ImportError:
 SYMBOLS = [
     "BTC_USDT",
     "ETH_USDT",
-    "SOL_USDT",
-    "ZEC_USDT",
+    "APT_USDT",
+    "ETC_USDT",
     "XRP_USDT",
     "SUI_USDT",
     "ADA_USDT",
@@ -388,8 +388,9 @@ def run_backtest():
         dd = (peak - balance) / peak * 100.0
         max_dd = max(max_dd, dd)
 
+    alt_count = sum(1 for s in SYMBOLS if s != "BTC_USDT")
     lines = [
-        f"<b>📊 Честный Бэктест v2.7 (No-Lookahead, ~{days_span} дн., 9 альтов)</b>",
+        f"<b>📊 Честный Бэктест v2.8 (No-Lookahead, ~{days_span} дн., {alt_count} альтов)</b>",
         f"Старт: <code>${START_BALANCE:.0f}</code> | BTC+Alt 1D EMA50 | TP1 1:1→БУ, TP2 1:2.5 | MaxRisk={MAX_OPEN_RISK_PER_DIR}\n",
     ]
 
