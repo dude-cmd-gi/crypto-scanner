@@ -3,16 +3,19 @@
     "ts": 1796702675,
     "key": "1_0"
   },
-  "FILUSDT": {
-    "dir": "SHORT",
-    "entry": 0.3858,
-    "stop": 0.404713,
-    "tp1": 0.366887,
-    "tp2": 0.338516,
-    "tp1_hit": false,
-    "risk_pct": 1.25,
-    "ts": 1796794308,
-    "msg_ids": {},
-    "last_remind_ts": 1796799518
+  "_stats": {
+    "wins": 0,
+    "be_wins": 0,
+    "losses": 1,
+    "net_r": -1.0,
+    "history": [
+      {
+        "ts": 1796830916,
+        "sym": "FILUSDT",
+        "dir": "SHORT",
+        "out": "LOSS",
+        "r": -1.0
+      }
+    ]
   }
 }
