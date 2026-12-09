@@ -12,6 +12,7 @@
     "tp1_hit": false,
     "risk_pct": 1.25,
     "ts": 1796794308,
-    "msg_ids": {}
+    "msg_ids": {},
+    "last_remind_ts": 1796799518
   }
 }
