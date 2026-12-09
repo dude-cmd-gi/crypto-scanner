@@ -2,5 +2,16 @@
   "_last_macro_alert": {
     "ts": 1796702675,
     "key": "1_0"
+  },
+  "FILUSDT": {
+    "dir": "SHORT",
+    "entry": 0.3858,
+    "stop": 0.404713,
+    "tp1": 0.366887,
+    "tp2": 0.338516,
+    "tp1_hit": false,
+    "risk_pct": 1.25,
+    "ts": 1796794308,
+    "msg_ids": {}
   }
 }
