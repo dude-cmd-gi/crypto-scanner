@@ -42,7 +42,8 @@
     "tp1_hit": false,
     "risk_pct": 1.0,
     "ts": 1796952921,
-    "msg_ids": {}
+    "msg_ids": {},
+    "last_remind_ts": 1796988882
   },
   "FILUSDT": {
     "dir": "SHORT",
