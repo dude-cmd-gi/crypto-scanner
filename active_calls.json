@@ -32,5 +32,27 @@
       "5708651140": 329
     },
     "last_remind_ts": 1796930659
+  },
+  "ARBUSDT": {
+    "dir": "SHORT",
+    "entry": 0.09751,
+    "stop": 0.102359,
+    "tp1": 0.092661,
+    "tp2": 0.085387,
+    "tp1_hit": false,
+    "risk_pct": 1.0,
+    "ts": 1796952921,
+    "msg_ids": {}
+  },
+  "FILUSDT": {
+    "dir": "SHORT",
+    "entry": 0.3896,
+    "stop": 0.409336,
+    "tp1": 0.369864,
+    "tp2": 0.340259,
+    "tp1_hit": false,
+    "risk_pct": 1.0,
+    "ts": 1796952921,
+    "msg_ids": {}
   }
 }
