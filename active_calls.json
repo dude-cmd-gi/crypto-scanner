@@ -1,6 +1,6 @@
 {
   "_last_macro_alert": {
-    "ts": 1796702675,
+    "ts": 1796996142,
     "key": "1_0"
   },
   "_stats": {
@@ -55,6 +55,7 @@
     "risk_pct": 1.0,
     "ts": 1796952921,
     "msg_ids": {},
-    "last_remind_ts": 1796982662
+    "last_remind_ts": 1796982662,
+    "last_pivot_ts": 1796976000
   }
 }
