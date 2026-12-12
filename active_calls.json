@@ -39,7 +39,7 @@
       "5708651140": 329
     },
     "last_remind_ts": 1797077584,
-    "last_pivot_ts": 1797004800
+    "last_pivot_ts": 1797076800
   },
   "FILUSDT": {
     "dir": "SHORT",
@@ -52,7 +52,7 @@
     "ts": 1796952921,
     "msg_ids": {},
     "last_remind_ts": 1796982662,
-    "last_pivot_ts": 1796990400
+    "last_pivot_ts": 1797076800
   },
   "SUIUSDT": {
     "dir": "SHORT",
@@ -67,6 +67,7 @@
       "1203566469": 364,
       "5708651140": 365
     },
-    "last_remind_ts": 1797085727
+    "last_remind_ts": 1797085727,
+    "last_pivot_ts": 1797076800
   }
 }
