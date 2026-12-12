@@ -52,7 +52,7 @@
     "ts": 1796952921,
     "msg_ids": {},
     "last_remind_ts": 1796982662,
-    "last_pivot_ts": 1797076800
+    "last_pivot_ts": 1797091200
   },
   "SUIUSDT": {
     "dir": "SHORT",
@@ -67,7 +67,21 @@
       "1203566469": 364,
       "5708651140": 365
     },
-    "last_remind_ts": 1797085727,
+    "last_remind_ts": 1797109331,
     "last_pivot_ts": 1797076800
+  },
+  "XRPUSDT": {
+    "dir": "SHORT",
+    "entry": 0.7806,
+    "stop": 0.802718,
+    "tp1": 0.758482,
+    "tp2": 0.725304,
+    "tp1_hit": false,
+    "risk_pct": 1.0,
+    "ts": 1797109331,
+    "msg_ids": {
+      "1203566469": 376,
+      "5708651140": 377
+    }
   }
 }
