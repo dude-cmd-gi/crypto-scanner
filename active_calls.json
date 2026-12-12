@@ -6,12 +6,19 @@
   "_stats": {
     "wins": 0,
     "be_wins": 0,
-    "losses": 1,
-    "net_r": -1.0,
+    "losses": 2,
+    "net_r": -2.0,
     "history": [
       {
         "ts": 1796830916,
         "sym": "FILUSDT",
+        "dir": "SHORT",
+        "out": "LOSS",
+        "r": -1.0
+      },
+      {
+        "ts": 1797053217,
+        "sym": "ARBUSDT",
         "dir": "SHORT",
         "out": "LOSS",
         "r": -1.0
@@ -31,20 +38,8 @@
       "1203566469": 328,
       "5708651140": 329
     },
-    "last_remind_ts": 1796930659,
+    "last_remind_ts": 1797053180,
     "last_pivot_ts": 1797004800
-  },
-  "ARBUSDT": {
-    "dir": "SHORT",
-    "entry": 0.09751,
-    "stop": 0.102359,
-    "tp1": 0.092661,
-    "tp2": 0.085387,
-    "tp1_hit": false,
-    "risk_pct": 1.0,
-    "ts": 1796952921,
-    "msg_ids": {},
-    "last_remind_ts": 1796988882
   },
   "FILUSDT": {
     "dir": "SHORT",
