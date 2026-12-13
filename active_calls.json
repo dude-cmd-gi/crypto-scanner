@@ -6,8 +6,8 @@
   "_stats": {
     "wins": 0,
     "be_wins": 1,
-    "losses": 3,
-    "net_r": -2.5,
+    "losses": 4,
+    "net_r": -3.5,
     "history": [
       {
         "ts": 1796830916,
@@ -36,21 +36,15 @@
         "dir": "SHORT",
         "out": "LOSS",
         "r": -1.0
+      },
+      {
+        "ts": 1797160932,
+        "sym": "FILUSDT",
+        "dir": "SHORT",
+        "out": "LOSS",
+        "r": -1.0
       }
     ]
-  },
-  "FILUSDT": {
-    "dir": "SHORT",
-    "entry": 0.3896,
-    "stop": 0.409336,
-    "tp1": 0.369864,
-    "tp2": 0.340259,
-    "tp1_hit": false,
-    "risk_pct": 1.0,
-    "ts": 1796952921,
-    "msg_ids": {},
-    "last_remind_ts": 1797120272,
-    "last_pivot_ts": 1797134400
   },
   "XRPUSDT": {
     "dir": "SHORT",
