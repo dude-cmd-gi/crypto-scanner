@@ -50,7 +50,7 @@
     "ts": 1796952921,
     "msg_ids": {},
     "last_remind_ts": 1797120272,
-    "last_pivot_ts": 1797091200
+    "last_pivot_ts": 1797134400
   },
   "XRPUSDT": {
     "dir": "SHORT",
@@ -65,6 +65,7 @@
       "1203566469": 376,
       "5708651140": 377
     },
-    "last_remind_ts": 1797113713
+    "last_remind_ts": 1797113713,
+    "last_pivot_ts": 1797134400
   }
 }
