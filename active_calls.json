@@ -6,8 +6,8 @@
   "_stats": {
     "wins": 0,
     "be_wins": 1,
-    "losses": 2,
-    "net_r": -1.5,
+    "losses": 3,
+    "net_r": -2.5,
     "history": [
       {
         "ts": 1796830916,
@@ -29,24 +29,15 @@
         "dir": "SHORT",
         "out": "BE",
         "r": 0.5
+      },
+      {
+        "ts": 1797141694,
+        "sym": "ETCUSDT",
+        "dir": "SHORT",
+        "out": "LOSS",
+        "r": -1.0
       }
     ]
-  },
-  "ETCUSDT": {
-    "dir": "SHORT",
-    "entry": 4.612,
-    "stop": 4.83736,
-    "tp1": 4.38664,
-    "tp2": 4.0486,
-    "tp1_hit": false,
-    "risk_pct": 1.25,
-    "ts": 1796847604,
-    "msg_ids": {
-      "1203566469": 328,
-      "5708651140": 329
-    },
-    "last_remind_ts": 1797077584,
-    "last_pivot_ts": 1797076800
   },
   "FILUSDT": {
     "dir": "SHORT",
