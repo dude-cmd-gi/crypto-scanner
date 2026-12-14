@@ -49,10 +49,10 @@
   "XRPUSDT": {
     "dir": "SHORT",
     "entry": 0.7806,
-    "stop": 0.802718,
+    "stop": 0.7806,
     "tp1": 0.758482,
     "tp2": 0.725304,
-    "tp1_hit": false,
+    "tp1_hit": true,
     "risk_pct": 1.0,
     "ts": 1797109331,
     "msg_ids": {
@@ -86,6 +86,7 @@
     "tp1_hit": false,
     "risk_pct": 1.0,
     "ts": 1797279749,
-    "msg_ids": {}
+    "msg_ids": {},
+    "last_remind_ts": 1797285858
   }
 }
