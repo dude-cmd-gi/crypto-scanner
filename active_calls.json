@@ -66,8 +66,9 @@
       "1203566469": 376,
       "5708651140": 377
     },
-    "last_remind_ts": 1797113713,
-    "last_pivot_ts": 1797321600
+    "last_remind_ts": 1797353443,
+    "last_pivot_ts": 1797321600,
+    "last_check_ts": 1797353443
   },
   "APTUSDT": {
     "dir": "SHORT",
@@ -83,7 +84,8 @@
       "5708651140": 407
     },
     "last_remind_ts": 1797279749,
-    "last_pivot_ts": 1797321600
+    "last_pivot_ts": 1797321600,
+    "last_check_ts": 1797353443
   },
   "ADAUSDT": {
     "dir": "SHORT",
@@ -96,6 +98,10 @@
     "ts": 1797279749,
     "msg_ids": {},
     "last_remind_ts": 1797285858,
-    "last_pivot_ts": 1797321600
+    "last_pivot_ts": 1797321600,
+    "last_check_ts": 1797353443
+  },
+  "_last_4h_eval": {
+    "SUIUSDT": 1797336000
   }
 }
