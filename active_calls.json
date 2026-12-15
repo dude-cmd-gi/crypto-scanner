@@ -6,8 +6,8 @@
   "_stats": {
     "wins": 0,
     "be_wins": 1,
-    "losses": 4,
-    "net_r": -3.5,
+    "losses": 5,
+    "net_r": -4.5,
     "history": [
       {
         "ts": 1796830916,
@@ -43,6 +43,13 @@
         "dir": "SHORT",
         "out": "LOSS",
         "r": -1.0
+      },
+      {
+        "ts": 1797341965,
+        "sym": "ARBUSDT",
+        "dir": "SHORT",
+        "out": "LOSS",
+        "r": -1.0
       }
     ]
   },
@@ -60,7 +67,7 @@
       "5708651140": 377
     },
     "last_remind_ts": 1797113713,
-    "last_pivot_ts": 1797177600
+    "last_pivot_ts": 1797321600
   },
   "APTUSDT": {
     "dir": "SHORT",
@@ -75,7 +82,8 @@
       "1203566469": 406,
       "5708651140": 407
     },
-    "last_remind_ts": 1797279749
+    "last_remind_ts": 1797279749,
+    "last_pivot_ts": 1797321600
   },
   "ADAUSDT": {
     "dir": "SHORT",
@@ -87,21 +95,7 @@
     "risk_pct": 1.0,
     "ts": 1797279749,
     "msg_ids": {},
-    "last_remind_ts": 1797285858
-  },
-  "ARBUSDT": {
-    "dir": "SHORT",
-    "entry": 0.09766,
-    "stop": 0.101119,
-    "tp1": 0.094201,
-    "tp2": 0.089012,
-    "tp1_hit": false,
-    "risk_pct": 1.0,
-    "ts": 1797328814,
-    "msg_ids": {
-      "1203566469": 424,
-      "5708651140": 425
-    },
-    "last_remind_ts": 1797334888
+    "last_remind_ts": 1797285858,
+    "last_pivot_ts": 1797321600
   }
 }
