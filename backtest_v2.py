@@ -1,10 +1,9 @@
 """
-Честный хронологический бэктест стратегии бота v2.9 (No-Lookahead):
-- BTC_USDT (ориентир макро-тренда 1D EMA50 и относительной силы RS) + 9 рабочих альтов:
-  ETH, APT, ETC, XRP, SUI, ADA, ARB, FIL, BCH (~323 дня 4H на Gate.io, 2 чанка по 1000 свечей).
-- Строгий расчёт без внутридневного заглядывания + фильтр Stop >= 1.0x 4H ATR(14).
-- TP1 1:1 (50% -> БУ) + TP2 1:2.5 (50%), таймаут 42 свечи 4H (Mark-to-Market), комиссия 0.12%.
-- Хронологическая портфельная симуляция с лимитом до 3 однонаправленных риск-сделок.
+Честный хронологический бэктест стратегии бота v3.0 (No-Lookahead):
+- BTC_USDT (эталон) + 12 проверенных двухрежимных альтов:
+  ETH, APT, ETC, XRP, SUI, ADA, ARB, FIL, BCH, DOT, ATOM, LINK (~323 дня 4H на Gate.io).
+- Unbroken FVG + защита от разворотных теней (opp_wick <= 45%) + адаптивный стоп >= 1.1x ATR.
+- TP1 1:1 (50% -> БУ) + TP2 1:2.5 (50%) + анти-серийный тормоз риска (0.5x после 2 стопов подряд).
 """
 import bisect
 import json
@@ -30,6 +29,9 @@ SYMBOLS = [
     "ARB_USDT",
     "FIL_USDT",
     "BCH_USDT",
+    "DOT_USDT",
+    "ATOM_USDT",
+    "LINK_USDT",
 ]
 GATE_URL = "https://api.gateio.ws/api/v4"
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
@@ -42,7 +44,8 @@ FEE_ROUNDTRIP = 0.0012
 TP2_R_MULT = 2.5
 MIN_STOP_PCT = 0.010
 MAX_STOP_PCT = 0.055
-MIN_STOP_ATR = 1.0
+WIDEN_STOP_ATR = 1.1
+MAX_OPP_WICK = 0.45
 MAX_OPEN_RISK_PER_DIR = 3
 
 
@@ -52,7 +55,7 @@ def http_get_json(url, params):
         r.raise_for_status()
         return r.json()
     qs = urllib.parse.urlencode(params)
-    req = urllib.request.Request(f"{url}?{qs}", headers={"User-Agent": "CryptoScannerBacktest/2.7"})
+    req = urllib.request.Request(f"{url}?{qs}", headers={"User-Agent": "CryptoScannerBacktest/3.0"})
     with urllib.request.urlopen(req, timeout=20) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
@@ -156,24 +159,29 @@ def precompute_seasonality(daily, horizon=10):
 def detect_4h_at(c4h, idx, trend="DOWN", rs=0.0):
     last = c4h[idx]
     price = last["close"]
-    bull_body = last["close"] > last["open"]
-    bear_body = last["close"] < last["open"]
+    rng = max(last["high"] - last["low"], 1e-9)
+    u_wick = (last["high"] - max(last["open"], last["close"])) / rng
+    l_wick = (min(last["open"], last["close"]) - last["low"]) / rng
+    bull_body = (last["close"] > last["open"]) and (u_wick <= MAX_OPP_WICK)
+    bear_body = (last["close"] < last["open"]) and (l_wick <= MAX_OPP_WICK)
 
     w = c4h[idx - 20:idx]
     plo, phi = min(c["low"] for c in w), max(c["high"] for c in w)
     if last["low"] < plo and last["close"] > plo and bull_body and price <= plo * 1.018:
         return "LONG", "SWEEP", last["low"] * 0.992
-    if last["high"] > phi and last["close"] < phi and bear_body and price >= phi * 1.0 - 0.018 * phi:
+    if last["high"] > phi and last["close"] < phi and bear_body and price >= phi * 0.982:
         return "SHORT", "SWEEP", last["high"] * 1.008
 
-    for i in range(idx - 1, idx - 12, -1):
+    for i in range(idx - 1, max(2, idx - 12), -1):
         c1, c3 = c4h[i - 2], c4h[i]
         if c3["low"] > c1["high"] and last["low"] <= c3["low"] and last["close"] >= c1["high"] and bull_body:
             if c1["high"] * 0.995 <= price <= c3["low"] * 1.010:
-                return "LONG", "FVG", min(last["low"], c1["high"]) * 0.988
+                if not any(c4h[m]["close"] < c1["high"] for m in range(i + 1, idx)):
+                    return "LONG", "FVG", min(last["low"], c1["high"]) * 0.988
         if c3["high"] < c1["low"] and last["high"] >= c3["high"] and last["close"] <= c1["low"] and bear_body:
             if c3["high"] * 0.990 <= price <= c1["low"] * 1.005:
-                return "SHORT", "FVG", max(last["high"], c1["low"]) * 1.012
+                if not any(c4h[m]["close"] > c1["low"] for m in range(i + 1, idx)):
+                    return "SHORT", "FVG", max(last["high"], c1["low"]) * 1.012
 
     prev4 = c4h[idx - 4:idx]
     local_low = min(c["low"] for c in prev4)
@@ -216,7 +224,6 @@ def simulate_symbol(sym, daily, c4h, btc_daily, btc_c4h):
         entry = c4h[i]["close"]
         btc_now = btc_c4h[bi4]["close"]
 
-        # Строгий No-Lookahead: только закрытые прошлые дневные свечи + текущая цена на момент закрытия 4H бара
         ema50 = calc_ema([c["close"] for c in daily[d_cur - 64:d_cur]] + [entry], 50)
         trend_1d = "UP" if entry >= ema50 else "DOWN"
         btc_ema50 = calc_ema([c["close"] for c in btc_daily[b_cur - 64:b_cur]] + [btc_now], 50)
@@ -261,11 +268,15 @@ def simulate_symbol(sym, daily, c4h, btc_daily, btc_c4h):
             i += 1
             continue
 
-        risk_dist = abs(entry - stop)
-        stop_pct = risk_dist / entry
         atr14 = calc_atr_4h(c4h[max(0, i - 15):i + 1], 14)
+        risk_dist = abs(entry - stop)
+        if atr14 > 0 and risk_dist < WIDEN_STOP_ATR * atr14:
+            risk_dist = WIDEN_STOP_ATR * atr14
+            stop = (entry - risk_dist) if allow_long else (entry + risk_dist)
+
+        stop_pct = risk_dist / entry
         stop_atr = (risk_dist / atr14) if atr14 > 0 else 1.0
-        if risk_dist <= 0 or stop_pct < MIN_STOP_PCT or stop_pct > MAX_STOP_PCT or stop_atr < MIN_STOP_ATR:
+        if risk_dist <= 0 or stop_pct < MIN_STOP_PCT or stop_pct > MAX_STOP_PCT or stop_atr < 1.0:
             i += 1
             continue
 
@@ -365,6 +376,7 @@ def run_backtest():
     max_dd = 0.0
     gross_profit, gross_loss = 0.0, 0.0
     net_r_total = 0.0
+    loss_streak = 0
     active_risk = {"LONG": [], "SHORT": []}
     per_coin = {s: {"w": 0, "be": 0, "l": 0, "r": 0.0} for s in SYMBOLS if s != "BTC_USDT"}
 
@@ -375,11 +387,12 @@ def run_backtest():
             continue
         active_risk[d].append(t["risk_end_ts"])
 
-        risk_usd = balance * RISK_PER_TRADE
+        risk_scale = 0.5 if loss_streak >= 2 else 1.0
+        risk_usd = balance * (RISK_PER_TRADE * risk_scale)
         pos_usd = risk_usd / t["stop_pct"]
         fee_usd = pos_usd * FEE_ROUNDTRIP
         pnl = risk_usd * t["r_mult"] - fee_usd
-        trade_net_r = t["r_mult"] - (FEE_ROUNDTRIP / t["stop_pct"])
+        trade_net_r = (t["r_mult"] - (FEE_ROUNDTRIP / t["stop_pct"])) * risk_scale
         net_r_total += trade_net_r
         balance += pnl
 
@@ -387,10 +400,13 @@ def run_backtest():
         st["r"] += trade_net_r
         if t["outcome"] == "WIN" and pnl > 0:
             st["w"] += 1
+            loss_streak = 0
         elif pnl > 0:
             st["be"] += 1
+            loss_streak = 0
         else:
             st["l"] += 1
+            loss_streak += 1
 
         if pnl > 0:
             gross_profit += pnl
@@ -403,8 +419,8 @@ def run_backtest():
 
     alt_count = sum(1 for s in SYMBOLS if s != "BTC_USDT")
     lines = [
-        f"<b>📊 Честный Бэктест v2.9 (No-Lookahead, ~{days_span} дн., {alt_count} альтов)</b>",
-        f"Старт: <code>${START_BALANCE:.0f}</code> | BTC+Alt 1D EMA50 | Stop≥1xATR | TP1 1:1→БУ, TP2 1:2.5 | MaxRisk={MAX_OPEN_RISK_PER_DIR}\n",
+        f"<b>📊 Честный Бэктест v3.0 (No-Lookahead, ~{days_span} дн., {alt_count} альтов)</b>",
+        f"Старт: <code>${START_BALANCE:.0f}</code> | Unbroken FVG + OppWick + Stop≥1.1xATR | 0.5x после 2 SL\n",
     ]
 
     total_w, total_be, total_l = 0, 0, 0

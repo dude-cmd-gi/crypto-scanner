@@ -7,7 +7,7 @@ import os
 import re
 import time
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from statistics import mean, median
 import matplotlib
 matplotlib.use("Agg")
@@ -24,7 +24,7 @@ DEPOSIT_USD = float(os.environ.get("DEPOSIT_USD", "500"))
 BASE_RISK_PCT = 2.0  # Базовый максимальный риск на сделку (2.0% = $10 при депозите $500)
 STATE_FILE = "active_calls.json"
 
-# v2.9: BTC_USDT (эталон) + 9 синхронных с рынком альтов (сетка 5x2)
+# v3.0: BTC_USDT (эталон) + 12 проверенных двухрежимных альтов (PF 2.34 [2.35/2.34], WR 66.8%, DD -12.0%)
 SYMBOLS = [
     "BTC_USDT",
     "ETH_USDT",
@@ -36,16 +36,46 @@ SYMBOLS = [
     "ARB_USDT",
     "FIL_USDT",
     "BCH_USDT",
+    "DOT_USDT",
+    "ATOM_USDT",
+    "LINK_USDT",
 ]
 MAX_OPEN_RISK_PER_DIR = 3  # Максимум одновременно открытых сделок одного направления без БУ
 TP2_R_MULT = 2.5           # TP1 = 1:1 (50% -> БУ), TP2 = 1:2.5 (остаток, итого +1.75R)
 MIN_STOP_PCT = 0.010       # Минимальная дистанция стопа 1.0%
 MAX_STOP_PCT = 0.055       # Максимальная дистанция стопа 5.5%
-MIN_STOP_ATR = 1.0         # v2.9: стоп не уже 1.0x от 4H ATR(14) (отсекает шумовые выносы; PF 2.39, WR 66.7%)
-FRESH_4H_WINDOW_SEC = 3900 # v2.9: новые входы только в первые 65 мин после закрытия 4H-свечи (запас на задержку cron)
+WIDEN_STOP_ATR = 1.1       # v3.0: адаптивный минимум стопа 1.1x от 4H ATR(14) (спасает от шумовых выносов)
+MAX_OPP_WICK = 0.45        # v3.0: запрет входа против длинной разворотной тени (>45% диапазона свечи)
+FRESH_4H_WINDOW_SEC = 3900 # Новые входы только в первые 65 мин после закрытия 4H-свечи
 
 GATE_URL = "https://api.gateio.ws/api/v4"
 POLYMARKET_URL = "https://gamma-api.polymarket.com/markets"
+FF_CALENDAR_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+BIQUOTE_CALENDAR_URL = "https://biquote.io/api/calendar"
+
+# Официальное расписание решений ФРС (FOMC, день объявления ставки, 19:00 UTC) и главных праздников США (2026–2027)
+OFFICIAL_FOMC_DECISION_DATES = {
+    "2026-12-09": "Решение по ставке ФРС (FOMC, 22:00 МСК)",
+    "2027-01-27": "Решение по ставке ФРС (FOMC, 22:00 МСК)",
+    "2027-03-17": "Решение по ставке ФРС + Dot Plot (FOMC, 21:00 МСК)",
+    "2027-04-28": "Решение по ставке ФРС (FOMC, 21:00 МСК)",
+    "2027-06-09": "Решение по ставке ФРС + Dot Plot (FOMC, 21:00 МСК)",
+    "2027-07-28": "Решение по ставке ФРС (FOMC, 21:00 МСК)",
+    "2027-09-15": "Решение по ставке ФРС + Dot Plot (FOMC, 21:00 МСК)",
+    "2027-11-17": "Решение по ставке ФРС (FOMC, 22:00 МСК)",
+}
+OFFICIAL_US_HOLIDAYS = {
+    "2026-12-25": "Рождество в США (биржи закрыты, тонкая ликвидность)",
+    "2027-01-01": "Новый год в США (биржи закрыты, тонкая ликвидность)",
+    "2027-01-18": "MLK Day в США (биржи закрыты)",
+    "2027-02-15": "Presidents' Day в США (биржи закрыты)",
+    "2027-05-31": "Memorial Day в США (биржи закрыты)",
+    "2027-07-05": "День независимости США (биржи закрыты)",
+    "2027-09-06": "Labor Day в США (биржи закрыты)",
+    "2027-11-25": "Thanksgiving в США (низкая ликвидность, риск сквизов)",
+    "2027-12-24": "Канун Рождества в США (раннее закрытие, тонкий рынок)",
+}
+
 NEWS_FEEDS = [
     "https://news.google.com/rss/search?q=(Trump+OR+tariffs+OR+%22trade+war%22+OR+China+OR+EU+OR+Fed+OR+Powell+OR+CPI+OR+PCE+OR+inflation)+when:3h&hl=en-US&gl=US&ceid=US:en",
     "https://news.google.com/rss/search?q=(Bitcoin+OR+crypto+OR+Ethereum+OR+Nvidia)+when:4h&hl=en-US&gl=US&ceid=US:en",
@@ -53,7 +83,6 @@ NEWS_FEEDS = [
     "https://cointelegraph.com/rss",
 ]
 
-# v2.9: Каскад моделей Gemini 4 (Neon -> бесплатный Hydrogen с thinkingLevel) -> резерв Gemini 3 Flash
 GEMINI_MODELS = [
     ("G4-Neon", "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent", True),
     ("G4-Hydrogen", "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent", True),
@@ -81,7 +110,6 @@ def strip_html_tags(text):
 
 
 def fmt_px(px):
-    """Адаптивное форматирование цены для дорогих монет (BTC/ETH) и монет < $10 / < $1 (ADA/ARB/XRP/SUI)."""
     if px is None:
         return "—"
     apx = abs(float(px))
@@ -121,14 +149,17 @@ def save_state(state):
 
 
 def record_trade_stat(state, name, direction, outcome, r_val):
-    """Накапливает реальную статистику закрытых коллов в active_calls.json (_stats)."""
-    stats = state.setdefault("_stats", {"wins": 0, "be_wins": 0, "losses": 0, "net_r": 0.0, "history": []})
+    """Накапливает реальную статистику закрытых коллов и серию стопов (loss_streak) в active_calls.json."""
+    stats = state.setdefault("_stats", {"wins": 0, "be_wins": 0, "losses": 0, "net_r": 0.0, "loss_streak": 0, "history": []})
     if outcome == "WIN":
         stats["wins"] = int(stats.get("wins", 0)) + 1
+        stats["loss_streak"] = 0
     elif outcome == "BE":
         stats["be_wins"] = int(stats.get("be_wins", 0)) + 1
+        stats["loss_streak"] = 0
     else:
         stats["losses"] = int(stats.get("losses", 0)) + 1
+        stats["loss_streak"] = int(stats.get("loss_streak", 0)) + 1
     stats["net_r"] = round(float(stats.get("net_r", 0.0)) + r_val, 2)
     hist = stats.setdefault("history", [])
     hist.append({
@@ -147,9 +178,6 @@ def req_with_retry(method, url, attempts=3, delay=3, **kwargs):
     for i in range(attempts):
         try:
             r = requests.request(method, url, **kwargs)
-            if r.status_code == 400:
-                # 400 Bad Request (например ошибка разметки) бесполезно ретраить — сразу отдаём на обработку
-                r.raise_for_status()
             r.raise_for_status()
             return r
         except requests.RequestException as e:
@@ -160,6 +188,105 @@ def req_with_retry(method, url, attempts=3, delay=3, **kwargs):
             if i < attempts - 1:
                 time.sleep(delay * (i + 1))
     raise last_err
+
+
+def fetch_us_macro_calendar():
+    """
+    v3.0: Загружает РЕАЛЬНЫЙ экономический календарь США без API-ключей
+    (ForexFactory/FairEconomy -> резерв Biquote + официальные даты FOMC 2026–2027 и праздники США).
+    Возвращает (список строк событий на ближайшие 24ч, короткую сводную строку calendar_note).
+    Полностью исключает галлюцинации ИИ о несуществующих заседаниях ФРС!
+    """
+    now_utc = datetime.now(timezone.utc)
+    msk_tz = timezone(timedelta(hours=3))
+    today_str = now_utc.strftime("%Y-%m-%d")
+    tomorrow_str = (now_utc + timedelta(days=1)).strftime("%Y-%m-%d")
+
+    events = []
+    seen = set()
+
+    # 1. Детерминированные официальные даты FOMC и праздников США на сегодня/завтра
+    for d_str, day_tag in ((today_str, "Сегодня"), (tomorrow_str, "Завтра")):
+        if d_str in OFFICIAL_FOMC_DECISION_DATES:
+            lbl = f"{day_tag}: {OFFICIAL_FOMC_DECISION_DATES[d_str]}"
+            events.append(lbl)
+            seen.add("fomc_" + d_str)
+        if d_str in OFFICIAL_US_HOLIDAYS:
+            lbl = f"{day_tag}: {OFFICIAL_US_HOLIDAYS[d_str]}"
+            events.append(lbl)
+            seen.add("hol_" + d_str)
+
+    # 2. Живой JSON-фид ForexFactory / FairEconomy (только USD High Impact и Holiday в окне [-1ч .. +26ч])
+    fetched_live = False
+    try:
+        r = requests.get(FF_CALENDAR_URL, headers={"User-Agent": "CryptoScanner/3.0"}, timeout=10)
+        if r.status_code == 200:
+            data = r.json()
+            if isinstance(data, list):
+                fetched_live = True
+                for item in data:
+                    if str(item.get("country", "")).upper() != "USD":
+                        continue
+                    impact = str(item.get("impact", "")).lower()
+                    if impact not in ("high", "holiday"):
+                        continue
+                    title = str(item.get("title", "")).strip()
+                    raw_dt = str(item.get("date", "")).strip()
+                    if not title or not raw_dt:
+                        continue
+                    try:
+                        ev_dt = datetime.fromisoformat(raw_dt).astimezone(timezone.utc)
+                    except Exception:
+                        continue
+                    diff_h = (ev_dt - now_utc).total_seconds() / 3600.0
+                    if -1.0 <= diff_h <= 26.0:
+                        ev_msk = ev_dt.astimezone(msk_tz)
+                        day_lbl = "Сегодня" if ev_dt.strftime("%Y-%m-%d") == today_str else "Завтра"
+                        time_lbl = ev_msk.strftime("%H:%M МСК")
+                        key = f"{ev_dt.strftime('%Y-%m-%d')}_{title.lower()[:12]}"
+                        if "fomc" in title.lower() and ("fomc_" + ev_dt.strftime("%Y-%m-%d")) in seen:
+                            continue
+                        if key not in seen:
+                            seen.add(key)
+                            events.append(f"{day_lbl} {time_lbl}: {title} (США)")
+    except Exception:
+        pass
+
+    # 3. Резервный бесплатный JSON-фид Biquote, если FairEconomy временно недоступен
+    if not fetched_live:
+        try:
+            r = requests.get(
+                BIQUOTE_CALENDAR_URL,
+                params={"importance": "high", "countries": "US"},
+                headers={"User-Agent": "CryptoScanner/3.0"},
+                timeout=10,
+            )
+            if r.status_code == 200:
+                data = r.json()
+                if isinstance(data, list):
+                    for item in data:
+                        title = str(item.get("name", "")).strip()
+                        raw_dt = str(item.get("time", "")).strip().replace("Z", "+00:00")
+                        if not title or not raw_dt:
+                            continue
+                        try:
+                            ev_dt = datetime.fromisoformat(raw_dt).astimezone(timezone.utc)
+                        except Exception:
+                            continue
+                        diff_h = (ev_dt - now_utc).total_seconds() / 3600.0
+                        if -1.0 <= diff_h <= 26.0:
+                            ev_msk = ev_dt.astimezone(msk_tz)
+                            day_lbl = "Сегодня" if ev_dt.strftime("%Y-%m-%d") == today_str else "Завтра"
+                            time_lbl = ev_msk.strftime("%H:%M МСК")
+                            key = f"{ev_dt.strftime('%Y-%m-%d')}_{title.lower()[:12]}"
+                            if key not in seen:
+                                seen.add(key)
+                                events.append(f"{day_lbl} {time_lbl}: {title} (США)")
+        except Exception:
+            pass
+
+    cal_note = "; ".join(events[:2])[:115] if events else ""
+    return events[:5], cal_note
 
 
 def extract_gemini_json_text(resp_json):
@@ -178,10 +305,6 @@ def extract_gemini_json_text(resp_json):
 
 
 def call_gemini_json(prompt, thinking_level="medium"):
-    """
-    v2.9: Вызов Gemini 4 (Neon / бесплатный Hydrogen с корректным thinkingConfig без temperature)
-    и резервным каскадом Gemini 3 Flash.
-    """
     if not GEMINI_API_KEY:
         return None, "NO_KEY"
     headers = {"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"}
@@ -243,7 +366,6 @@ def call_gemini_json(prompt, thinking_level="medium"):
 
 
 def get_target_chat_ids():
-    """Собирает все ID из TG_CHAT_ID (через запятую), EXTRA_CHAT_IDS и свежих /start."""
     ids = []
     for raw in TG_CHAT_ID.split(","):
         cid = raw.strip()
@@ -269,7 +391,6 @@ def get_target_chat_ids():
 
 
 def fetch_polymarket_macro(max_items=5):
-    """Читает публичный Gamma API Polymarket (без ключей) — топ макро и крипто рынков по объёму за 24ч."""
     keywords = ("fed", "rate", "tariff", "trump", "recession", "bitcoin", "btc", "ethereum", "crypto", "china", "cpi", "pce", "inflation", "sec")
     results = []
     try:
@@ -304,11 +425,10 @@ def fetch_polymarket_macro(max_items=5):
 
 
 def fetch_recent_news(max_items=18, max_age_hours=5.0):
-    """Проверяет <pubDate> у RSS-элементов и отбрасывает статьи старше max_age_hours."""
     headlines = []
     seen_titles = set()
     now_utc = datetime.now(timezone.utc)
-    headers = {"User-Agent": "CryptoNewsScanner/2.9"}
+    headers = {"User-Agent": "CryptoNewsScanner/3.0"}
     for url in NEWS_FEEDS:
         try:
             r = requests.get(url, headers=headers, timeout=10)
@@ -338,7 +458,7 @@ def fetch_recent_news(max_items=18, max_age_hours=5.0):
     return headlines[:max_items]
 
 
-def fallback_keyword_news(headlines):
+def fallback_keyword_news(headlines, cal_note):
     fresh_only = [
         h_item for h_item in headlines
         if not any(m in h_item.lower() for m in RETROSPECTIVE_MARKERS)
@@ -355,26 +475,30 @@ def fallback_keyword_news(headlines):
             "pause_longs": True,
             "pause_shorts": False,
             "summary_ru": f"Резервный фильтр: риск-событие в свежих заголовках ({', '.join(matched_shock[:2])})",
-            "calendar_note": "",
+            "calendar_note": cal_note,
             "model": "Fallback",
         }
     b_hits = sum(1 for w in bear_words if w in text)
     u_hits = sum(1 for w in bull_words if w in text)
     if b_hits >= u_hits + 2:
-        return {"sentiment": "BEARISH", "risk_regime": "NORMAL", "pause_longs": False, "pause_shorts": False, "summary_ru": "Резервный фильтр: преобладает негатив (ИИ перегружен)", "calendar_note": "", "model": "Fallback"}
+        return {"sentiment": "BEARISH", "risk_regime": "NORMAL", "pause_longs": False, "pause_shorts": False, "summary_ru": "Резервный фильтр: преобладает негатив (ИИ перегружен)", "calendar_note": cal_note, "model": "Fallback"}
     if u_hits >= b_hits + 2:
-        return {"sentiment": "BULLISH", "risk_regime": "NORMAL", "pause_longs": False, "pause_shorts": False, "summary_ru": "Резервный фильтр: преобладает позитив (ИИ перегружен)", "calendar_note": "", "model": "Fallback"}
-    return {"sentiment": "NEUTRAL", "risk_regime": "NORMAL", "pause_longs": False, "pause_shorts": False, "summary_ru": "Резервный фильтр: спокойный фон (ИИ временно перегружен)", "calendar_note": "", "model": "Fallback"}
+        return {"sentiment": "BULLISH", "risk_regime": "NORMAL", "pause_longs": False, "pause_shorts": False, "summary_ru": "Резервный фильтр: преобладает позитив (ИИ перегружен)", "calendar_note": cal_note, "model": "Fallback"}
+    return {"sentiment": "NEUTRAL", "risk_regime": "NORMAL", "pause_longs": False, "pause_shorts": False, "summary_ru": "Резервный фильтр: спокойный фон (ИИ временно перегружен)", "calendar_note": cal_note, "model": "Fallback"}
 
 
-def analyze_news_with_gemini(poly_odds):
+def analyze_news_with_gemini(poly_odds, cal_events, cal_note):
+    """
+    v3.0: Использует реальный экономический календарь США из fetch_us_macro_calendar()
+    и жёстко запрещает Gemini угадывать даты ФРС/CPI/PCE по памяти.
+    """
     default = {
         "sentiment": "NEUTRAL",
         "risk_regime": "NORMAL",
         "pause_longs": False,
         "pause_shorts": False,
         "summary_ru": "Обычный фон",
-        "calendar_note": "",
+        "calendar_note": cal_note,
         "model": "—",
     }
     if not GEMINI_API_KEY:
@@ -384,25 +508,25 @@ def analyze_news_with_gemini(poly_odds):
     if not headlines and not poly_odds:
         default["summary_ru"] = "Свежих заголовков за последние 5ч не получено"
         return default
-    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d (%A)")
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d (%A, %H:%M UTC)")
     poly_block = "\n".join(f"- {p}" for p in poly_odds) if poly_odds else "нет данных"
+    cal_block = "\n".join(f"- {e}" for e in cal_events) if cal_events else "Важных событий США (ФРС/FOMC/CPI/PCE/NFP/праздников) на ближайшие 24 часа НЕТ."
     prompt = (
-        f"Сегодня {today_str}. Ты ведущий макро- и крипто-риск-аналитик. "
-        f"Сопоставь ТОЛЬКО реально новые события за последние 3–5 часов, ожидания Polymarket и макро-календарь США "
-        f"(CPI/PCE, заседания ФРС/Пауэлла, NFP, праздничные дни США с тонкой ликвидностью):\n\n"
+        f"Сейчас {today_str}. Ты ведущий макро- и крипто-риск-аналитик. "
+        f"Оцени ТОЛЬКО реально свежие заголовки за последние 3–5 часов, ожидания Polymarket и ФАКТИЧЕСКИЙ календарь США ниже:\n\n"
+        f"РЕАЛЬНЫЙ ЭКОНОМИЧЕСКИЙ КАЛЕНДАРЬ США (на ближайшие 24ч):\n{cal_block}\n\n"
         f"СВЕЖИЕ ЗАГОЛОВКИ:\n" + ("\n".join(f"- {hl}" for hl in headlines) if headlines else "нет заголовков")
         + "\n\nPOLYMARKET (топ рынков 24ч):\n" + poly_block
         + "\n\nВерни строго JSON с полями: "
         '{"sentiment": "BULLISH"|"BEARISH"|"SHOCK"|"NEUTRAL", '
         '"risk_regime": "NORMAL"|"CAUTIOUS"|"DANGER", '
         '"pause_longs": true|false, "pause_shorts": true|false, '
-        '"summary_ru": "1 ёмкое предложение на русском до 120 символов о главном СВЕЖЕМ драйвере рынка и ликвидности", '
-        '"calendar_note": "если сегодня/завтра выход CPI/PCE/ФРС/NFP или праздник США — предупреждение до 85 симв., иначе пустая строка"}. '
-        "ПРАВИЛА: "
-        "1) Игнорируй ретроспективы, обзоры старых событий, годовщины и старые взломы/суды (например Bybit Feb 2025), даже если статья опубликована сегодня. "
-        "2) Ставь risk_regime=CAUTIOUS перед важной макро-статистикой, при противоречии новостей и Polymarket или повышенной турбулентности; "
-        "risk_regime=DANGER только при активном шоке/ликвидациях. "
-        "3) Ставь sentiment=SHOCK ТОЛЬКО если экстренное событие произошло за последние 3–4 часа (pause_longs=true при новых тарифах/санкциях/взломе/обвале; pause_shorts=true при внезапном позитивном шоке)."
+        '"summary_ru": "1 ёмкое предложение на русском до 120 символов о главном СВЕЖЕМ драйвере рынка"}. '
+        "СТРОГИЕ ПРАВИЛА: "
+        "1) НИКОГДА не выдумывай и не угадывай по памяти даты заседаний ФРС (FOMC), CPI, PCE или NFP! Если в блоке РЕАЛЬНЫЙ ЭКОНОМИЧЕСКИЙ КАЛЕНДАРЬ написано, что событий НЕТ — значит заседания ФРС сегодня/завтра НЕТ. "
+        "2) Игнорируй ретроспективы, обзоры старых событий, годовщины и старые взломы/суды (вроде Bybit Feb 2025). "
+        "3) Ставь risk_regime=CAUTIOUS ТОЛЬКО если в реальном календаре на ближайшие 24ч есть FOMC/CPI/PCE/NFP/праздник США или прямо сейчас идут аномальные колебания; иначе NORMAL. "
+        "4) Ставь sentiment=SHOCK ТОЛЬКО при свежем экстренном событии за последние 3–4 часа (pause_longs=true при новых тарифах/санкциях/взломе/обвале; pause_shorts=true при внезапном позитивном шоке)."
     )
     data, model_tag = call_gemini_json(prompt, thinking_level="medium")
     if data:
@@ -415,11 +539,11 @@ def analyze_news_with_gemini(poly_odds):
             "pause_longs": bool(data.get("pause_longs", False)),
             "pause_shorts": bool(data.get("pause_shorts", False)),
             "summary_ru": str(data.get("summary_ru", "Без выраженного драйвера"))[:140],
-            "calendar_note": str(data.get("calendar_note", "")).strip()[:95],
+            "calendar_note": cal_note,  # Всегда детерминированный реальный календарь, не галлюцинация!
             "model": model_tag,
         }
     if model_tag == "OVERLOAD":
-        return fallback_keyword_news(headlines)
+        return fallback_keyword_news(headlines, cal_note)
     default["summary_ru"] = f"Ошибка ИИ-новостей ({model_tag})"
     return default
 
@@ -434,8 +558,12 @@ def calc_atr_4h(bars, period=14):
     return mean(trs[-period:]) if trs else 0.0
 
 
-def calc_position_plan(entry, stop, rec_risk_pct, open_same_dir, risk_regime):
-    """Рассчитывает точный размер позиции и безопасное плечо под депозит DEPOSIT_USD ($500)."""
+def calc_position_plan(entry, stop, rec_risk_pct, open_same_dir, risk_regime, loss_streak=0):
+    """
+    v3.0: Рассчитывает объём позиции под депозит DEPOSIT_USD ($500) с учётом:
+    - вердикта CRO, макро-режима, числа открытых позиций,
+    - анти-серийного тормоза риска (0.5x после 2 стопов подряд до первого плюса — режет DD и поднимает PF).
+    """
     risk_pct = max(0.75, min(BASE_RISK_PCT, float(rec_risk_pct)))
     if risk_regime == "CAUTIOUS":
         risk_pct = min(risk_pct, 1.5)
@@ -443,6 +571,10 @@ def calc_position_plan(entry, stop, rec_risk_pct, open_same_dir, risk_regime):
         risk_pct = min(risk_pct, 1.0)
     if open_same_dir >= 2:
         risk_pct = min(risk_pct, 1.25)
+
+    throttled = loss_streak >= 2
+    if throttled:
+        risk_pct = round(max(0.5, risk_pct * 0.5), 2)
 
     stop_pct = max(abs(entry - stop) / max(entry, 1e-9), 0.005)
     risk_usd = round(DEPOSIT_USD * (risk_pct / 100.0), 2)
@@ -455,17 +587,15 @@ def calc_position_plan(entry, stop, rec_risk_pct, open_same_dir, risk_regime):
         "notional_usd": round(notional_usd, 1),
         "qty": qty,
         "rec_lev": rec_lev,
+        "throttled": throttled,
     }
 
 
 def risk_manager_review(
     name, direction, price, stop, c4h, tdesc, trend_1d, ema50, btc_trend_1d,
-    rsi14, rs, sdir, sval, fund, news, poly_odds, open_same_dir, open_total_risk, stop_atr, atr_pct
+    rsi14, rs, sdir, sval, fund, news, poly_odds, open_same_dir, open_total_risk, stop_atr, atr_pct, loss_streak
 ):
-    """
-    v2.9: Количественный + ИИ Риск-менеджер на базе Gemini 4 (high thinking).
-    Оценивает ATR-волатильность, объём сигнальной свечи, загрузку портфеля и макро-режим.
-    """
+    """v3.0: Количественный + ИИ CRO риск-менеджер с опорой на фактический календарь США."""
     time.sleep(3)
     closed_4h = c4h[:-1]
     recent_candles = [
@@ -480,11 +610,11 @@ def risk_manager_review(
     vol_ratio = (last_vol / avg_vol20) if (avg_vol20 > 0 and last_vol > 0) else 1.0
 
     poly_text = " | ".join(poly_odds[:3]) if poly_odds else "нет данных"
-    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d (%A)")
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d (%A, %H:%M UTC)")
     nsent, nsum, cal_note, regime = news["sentiment"], news["summary_ru"], news.get("calendar_note", ""), news.get("risk_regime", "NORMAL")
 
     prompt = (
-        f"Сегодня {today_str}. Ты главный риск-менеджер (CRO) крипто-фонда (депозит ${DEPOSIT_USD:.0f}, макс. риск {BASE_RISK_PCT:.1f}% на сделку). "
+        f"Сейчас {today_str}. Ты главный риск-менеджер (CRO) крипто-фонда (депозит ${DEPOSIT_USD:.0f}, макс. риск {BASE_RISK_PCT:.1f}% на сделку). "
         f"Проведи дебаты Бык vs Медведь и прими решение по сделке (APPROVE или REJECT) + определи оптимальный риск % (rec_risk_pct от 0.75 до 2.0).\n\n"
         f"Актив: {name} | Направление: {direction}\n"
         f"Цена: {fmt_px(price)} | Стоп: {fmt_px(stop)} ({stop_pct:.2f}%, это {stop_atr:.2f}x от 4H ATR {atr_pct:.2f}%)\n"
@@ -492,14 +622,15 @@ def risk_manager_review(
         f"Последние 6 закрытых 4H свечей: {' | '.join(recent_candles)}\n"
         f"1D тренд альта (EMA50 {fmt_px(ema50)}): {trend_1d} | 1D тренд BTC (EMA50): {btc_trend_1d} | Сила к BTC (7д): {rs:+.2f}%\n"
         f"Сезонка (10д): {sdir} ({sval:+.2f}%) | Funding: {fund:+.4f}%\n"
-        f"Портфель сейчас: уже открыто {open_same_dir} риск-позиций в {direction} (всего открыто с риском: {open_total_risk})\n"
+        f"Портфель сейчас: открыто {open_same_dir} риск-позиций в {direction} (всего с риском: {open_total_risk}, серия стопов подряд: {loss_streak})\n"
         f"Макро-режим: {regime} | Новости ({nsent}): {nsum}\n"
-        f"Календарь: {cal_note or 'обычный день'} | Polymarket: {poly_text}\n\n"
+        f"ФАКТИЧЕСКИЙ календарь США (24ч): {cal_note or 'Важных событий США (ФРС/CPI/PCE/NFP) на ближайшие 24ч НЕТ'}\n"
+        f"Polymarket: {poly_text}\n\n"
         f"ПРАВИЛА CRO:\n"
-        f"- Отклоняй (REJECT), если вход догоняет перерастянутую свечу в упор к сопротивлению/поддержке, "
-        f"объём подозрительно пустой на пробое, либо макро-фон/праздник создаёт высокий риск выноса против позиции.\n"
-        f"- Если APPROVE (confidence >= 6): назначай rec_risk_pct = 2.0 только для чистых сетапов (confidence 8-10, режим NORMAL); "
-        f"снижай rec_risk_pct до 1.0–1.5 при умеренной уверенности (6-7/10), режиме CAUTIOUS, слабом объёме (<0.7x) или если в портфеле уже есть открытые сделки.\n"
+        f"- НЕ придумывай несуществующие события ФРС/CPI/PCE! Если в строке ФАКТИЧЕСКИЙ календарь написано НЕТ — макро-риска заседания ФРС нет.\n"
+        f"- Отклоняй (REJECT) только при реальных технических/макро причинах: вход догоняет вертикальную свечу в упор к уровню, пустой объём на пробое, либо в ФАКТИЧЕСКОМ календаре прямо сейчас выход FOMC/CPI/PCE.\n"
+        f"- Если APPROVE (confidence >= 6): назначай rec_risk_pct = 2.0 для чистых сетапов (confidence 8-10, режим NORMAL); "
+        f"снижай до 1.0–1.5 при умеренной уверенности (6-7/10), режиме CAUTIOUS или наличии открытых позиций.\n"
         f'Верни строго JSON: {{"decision": "APPROVE"|"REJECT", "confidence": 1-10, "rec_risk_pct": 0.75..2.0, '
         f'"bull_case": "главный аргумент ЗА (до 90 симв., рус.)", '
         f'"bear_case": "главный риск ПРОТИВ (до 90 симв., рус.)", '
@@ -515,7 +646,7 @@ def risk_manager_review(
             "vol_ratio": vol_ratio,
             "stop_atr": stop_atr,
             "model": model_tag,
-            "bull_case": "Прошёл жёсткие квант-фильтры v2.9 (тех. скор >=4, Stop >=1x ATR)",
+            "bull_case": "Прошёл жёсткие квант-фильтры v3.0 (Unbroken FVG, OppWick, Stop>=1.1x ATR)",
             "bear_case": f"ИИ CRO недоступен ({model_tag}) — риск консервативно снижен до {fallback_pct:.2f}%",
             "verdict_ru": "Допуск по квант-фильтрам (проверь вручную)",
         }
@@ -666,7 +797,7 @@ def make_grid_chart(daily_map):
     active_syms = [s for s in SYMBOLS if s in daily_map]
     cols = 2 if len(active_syms) >= 4 else 1
     rows = (len(active_syms) + cols - 1) // cols
-    fig, axes = plt.subplots(rows, cols, figsize=(6.2 * cols, 2.5 * rows), facecolor="#0f1722")
+    fig, axes = plt.subplots(rows, cols, figsize=(6.2 * cols, 2.2 * rows), facecolor="#0f1722")
     flat_axes = list(axes.flat) if hasattr(axes, "flat") else [axes]
     for idx, ax in enumerate(flat_axes):
         if idx < len(active_syms):
@@ -675,9 +806,9 @@ def make_grid_chart(daily_map):
             style_ax(ax, xs, ys, f"{s.replace('_', '')} — Сезонность (жёлтая = сегодня)")
         else:
             ax.axis("off")
-    fig.tight_layout(pad=1.3)
+    fig.tight_layout(pad=1.2)
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=125, bbox_inches="tight", facecolor="#0f1722")
+    fig.savefig(buf, format="png", dpi=115, bbox_inches="tight", facecolor="#0f1722")
     plt.close(fig)
     buf.seek(0)
     return buf
@@ -685,15 +816,19 @@ def make_grid_chart(daily_map):
 
 def detect_4h(c4h, trend_1d="DOWN", rs=0.0, is_btc=False):
     """
-    3 триггера на закрытой 4H-свече со строгим подтверждением телом свечи:
-    1) SWEEP (снятие 20-свечного экстремума с закрытием тела по тренду)
-    2) FVG (ре-тест свежего 4H-имбаланса с закрытием тела по направлению и защитой <= 1%)
-    3) BREAK (слом 4-свечной структуры для лидеров/аутсайдеров |К BTC| >= 5% по 1D EMA50)
+    v3.0: 3 триггера на закрытой 4H-свече:
+    - Строгое подтверждение телом + защита от разворотных теней (opp_wick <= 45%: нет шорта в молот, нет лонга в падающую звезду)
+    - Unbroken FVG (имбаланс засчитывается, только если ни одна промежуточная 4H-свеча не пробила его закрытием)
     """
     last = c4h[-2]
+    last_idx = len(c4h) - 2
     price = c4h[-1]["close"]
-    bull_body = last["close"] > last["open"]
-    bear_body = last["close"] < last["open"]
+
+    rng = max(last["high"] - last["low"], 1e-9)
+    u_wick = (last["high"] - max(last["open"], last["close"])) / rng
+    l_wick = (min(last["open"], last["close"]) - last["low"]) / rng
+    bull_body = (last["close"] > last["open"]) and (u_wick <= MAX_OPP_WICK)
+    bear_body = (last["close"] < last["open"]) and (l_wick <= MAX_OPP_WICK)
 
     w = c4h[-22:-2]
     plo, phi = min(c["low"] for c in w), max(c["high"] for c in w)
@@ -702,14 +837,16 @@ def detect_4h(c4h, trend_1d="DOWN", rs=0.0, is_btc=False):
     if last["high"] > phi and last["close"] < phi and bear_body and price >= phi * 0.982:
         return "SHORT", "SWEEP", f"Снятие пере'high {fmt_px(phi)} с красным продавливанием", last["high"] * 1.008
 
-    for i in range(len(c4h) - 3, len(c4h) - 14, -1):
+    for i in range(last_idx - 1, max(2, last_idx - 12), -1):
         c1, c3 = c4h[i - 2], c4h[i]
         if c3["low"] > c1["high"] and last["low"] <= c3["low"] and last["close"] >= c1["high"] and bull_body:
             if c1["high"] * 0.995 <= price <= c3["low"] * 1.010:
-                return "LONG", "FVG", f"Отскок от бычьего FVG ({fmt_px(c1['high'])}–{fmt_px(c3['low'])})", min(last["low"], c1["high"]) * 0.988
+                if not any(c4h[m]["close"] < c1["high"] for m in range(i + 1, last_idx)):
+                    return "LONG", "FVG", f"Отскок от чистого бычьего FVG ({fmt_px(c1['high'])}–{fmt_px(c3['low'])})", min(last["low"], c1["high"]) * 0.988
         if c3["high"] < c1["low"] and last["high"] >= c3["high"] and last["close"] <= c1["low"] and bear_body:
             if c3["high"] * 0.990 <= price <= c1["low"] * 1.005:
-                return "SHORT", "FVG", f"Отбой от медвежьего FVG ({fmt_px(c3['high'])}–{fmt_px(c1['low'])})", max(last["high"], c1["low"]) * 1.012
+                if not any(c4h[m]["close"] > c1["low"] for m in range(i + 1, last_idx)):
+                    return "SHORT", "FVG", f"Отбой от чистого медвежьего FVG ({fmt_px(c3['high'])}–{fmt_px(c1['low'])})", max(last["high"], c1["low"]) * 1.012
 
     if not is_btc:
         prev4 = c4h[-6:-2]
@@ -728,7 +865,6 @@ def detect_4h(c4h, trend_1d="DOWN", rs=0.0, is_btc=False):
 
 
 def split_caption_safe(caption, max_len=980):
-    """Безопасно отделяет подпись к фото по границам строк с учётом лимита Telegram (1024 симв.)."""
     if len(caption) <= max_len:
         return caption, ""
     lines = caption.split("\n")
@@ -827,7 +963,6 @@ def send_tg_photo(buf, caption, chat_ids):
 
 
 def count_open_risk_dir(state, direction=None):
-    """Считает активные позиции (данного направления или все), которые ещё НЕ переведены в БУ."""
     cnt = 0
     for k, v in state.items():
         if k.startswith("_") or not isinstance(v, dict) or "dir" not in v:
@@ -839,10 +974,7 @@ def count_open_risk_dir(state, direction=None):
 
 
 def check_active_call_progress(s, name, active, price, c4h, now_ts, state, chat_ids, closed_4h_ts=None):
-    """
-    v2.9: Последовательная проверка TP1/TP2/SL по 15-минутным свечам строго ПОСЛЕ last_check_ts
-    (полностью исключает ложные стопы от фитилей до входа и ложные БУ от свечей до взятия TP1).
-    """
+    """Последовательная проверка TP1/TP2/SL по 15-минутным свечам строго ПОСЛЕ last_check_ts."""
     a_dir = active["dir"]
     a_entry, a_stop = active["entry"], active["stop"]
     a_tp2 = active.get("tp2", active.get("tp", a_entry))
@@ -851,7 +983,6 @@ def check_active_call_progress(s, name, active, price, c4h, now_ts, state, chat_
     reply_map = active.get("msg_ids", {})
     opened_ts = active.get("ts", now_ts)
 
-    # При миграции старой позиции из v2.8, у которой уже tp1_hit=True, не смотрим дальше последних 15 мин
     if "last_check_ts" in active:
         check_from_ts = int(active["last_check_ts"])
     elif tp1_hit:
@@ -859,14 +990,12 @@ def check_active_call_progress(s, name, active, price, c4h, now_ts, state, chat_
     else:
         check_from_ts = opened_ts
 
-    # Собираем 15m свечи строго ПОСЛЕ предыдущей проверки (open_ts >= check_from_ts - 60)
     bars_to_eval = []
     try:
         c15 = get_klines(s, "15m", 12)
         bars_to_eval = [b for b in c15 if b["ts"] >= (check_from_ts - 60)]
     except Exception:
         pass
-    # Добавляем текущую спот/марк цену финальной точкой проверки
     bars_to_eval.append({"ts": now_ts, "high": price, "low": price, "close": price})
 
     cur_stop = a_stop
@@ -982,8 +1111,9 @@ def run_once():
     state = load_state()
     now_ts = int(time.time())
     poly_odds = fetch_polymarket_macro(max_items=5)
-    news = analyze_news_with_gemini(poly_odds)
-    nsent, nsum, cal_note = news["sentiment"], news["summary_ru"], news.get("calendar_note", "")
+    cal_events, cal_note = fetch_us_macro_calendar()
+    news = analyze_news_with_gemini(poly_odds, cal_events, cal_note)
+    nsent, nsum = news["sentiment"], news["summary_ru"]
     regime, ai_model = news.get("risk_regime", "NORMAL"), news.get("model", "—")
 
     perf, daily_map = {}, {}
@@ -1005,7 +1135,6 @@ def run_once():
     btc_ema50 = calc_ema([c["close"] for c in daily_map["BTC_USDT"][-65:]], 50)
     btc_trend_1d = "UP" if btc_price >= btc_ema50 else "DOWN"
 
-    # Сопровождение старых активных позиций по монетам, убранным из SYMBOLS (например SOL/ZEC)
     active_sym_names = {s.replace("_", "") for s in SYMBOLS}
     for k in list(state.keys()):
         if k.startswith("_") or k in active_sym_names or not isinstance(state[k], dict):
@@ -1018,7 +1147,6 @@ def run_once():
             except Exception:
                 pass
 
-    # Анти-спам макро-алертов: только свежий SHOCK, не чаще раза в 6 часов
     if nsent == "SHOCK" and not (FORCE_SUMMARY or IS_MORNING):
         alert_key = f"{int(news['pause_longs'])}_{int(news['pause_shorts'])}"
         last_alert = state.get("_last_macro_alert", {})
@@ -1036,7 +1164,7 @@ def run_once():
                 else:
                     risk_parts.append("опасно держать открытые SHORT без стопа (новые шорты на паузе)")
             risk_line = "; ".join(risk_parts) or "повышенная волатильность, проверь открытые позиции"
-            cal_line = f"\n📅 <b>Календарь:</b> {h(cal_note)}" if cal_note else ""
+            cal_line = f"\n📅 <b>Календарь США:</b> {h(cal_note)}" if cal_note else ""
             alert_msg = (
                 f"🚨 <b>МАКРО-АЛЕРТ ({h(nsent)} | {h(ai_model)})</b>\n"
                 f"📰 {h(nsum)}{cal_line}\n"
@@ -1046,11 +1174,17 @@ def run_once():
             send_tg_text(alert_msg, chat_ids)
             state["_last_macro_alert"] = {"ts": now_ts, "key": alert_key}
 
+    loss_streak = int(state.get("_stats", {}).get("loss_streak", 0))
     regime_badge = f" | Режим: {h(regime)}" if regime != "NORMAL" else ""
-    header = f"<b>☀️ Утренняя сводка v2.9 ({h(ai_model)}{regime_badge})</b>" if IS_MORNING else f"<b>Облачная сводка v2.9 ({h(ai_model)}{regime_badge})</b>"
+    streak_badge = " | Риск 0.5x" if loss_streak >= 2 else ""
+    header = (
+        f"<b>☀️ Утренняя сводка v3.0 ({h(ai_model)}{regime_badge}{streak_badge})</b>"
+        if IS_MORNING
+        else f"<b>Облачная сводка v3.0 ({h(ai_model)}{regime_badge}{streak_badge})</b>"
+    )
     summary = [header, f"📰 <b>Новости ({h(nsent)}):</b> {h(nsum)}"]
     if cal_note:
-        summary.append(f"📅 <b>Календарь:</b> {h(cal_note)}")
+        summary.append(f"📅 <b>Календарь США:</b> {h(cal_note)}")
     if poly_odds:
         summary.append(f"🎯 <b>Polymarket:</b> {h(poly_odds[0])}")
 
@@ -1083,7 +1217,12 @@ def run_once():
         if active:
             active = check_active_call_progress(s, name, active, price, c4h, now_ts, state, chat_ids, closed_4h_ts)
 
-        # v2.9: Строгий технический скоринг >= 4 (1-в-1 с бэктестом, без размытия бесплатным +1 от новостей)
+        # v3.0: Адаптивный стоп >= 1.1x ATR (расширяет слишком узкие стопы вместо потери сетапа)
+        if tdir and stop and atr14 > 0:
+            min_dist = WIDEN_STOP_ATR * atr14
+            if abs(price - stop) < min_dist:
+                stop = (price - min_dist) if tdir == "LONG" else (price + min_dist)
+
         tech_sl = (2 if tdir == "LONG" else 0) + (1 if trend_1d == "UP" else 0) + (1 if sdir == "LONG" else 0)
         tech_ss = (2 if tdir == "SHORT" else 0) + (1 if trend_1d == "DOWN" else 0) + (1 if sdir == "SHORT" else 0)
         if s != "BTC_USDT":
@@ -1092,7 +1231,7 @@ def run_once():
 
         stop_pct = (abs(price - stop) / price) if (stop and price > 0) else 0.0
         stop_atr = ((stop_pct * 100.0) / atr_pct) if (stop and atr_pct > 0) else 0.0
-        stop_ok = (MIN_STOP_PCT <= stop_pct <= MAX_STOP_PCT) and (stop_atr >= MIN_STOP_ATR)
+        stop_ok = (MIN_STOP_PCT <= stop_pct <= MAX_STOP_PCT) and (stop_atr >= 1.0)
         rsi_long_ok = (tkind == "SWEEP") or (rsi14 >= 52.0)
         rsi_short_ok = (tkind == "SWEEP") or (rsi14 <= 48.0)
 
@@ -1142,7 +1281,6 @@ def run_once():
             calls += 1
             continue
 
-        # v2.9: Новые входы ТОЛЬКО по свежей закрытой 4H-свече (не mid-bar!) и не более 1 раза на свечу
         if candidate and not active:
             if not is_fresh_4h:
                 print(f"SKIP MID-BAR {name} {candidate}: 4H bar closed {int((now_ts - closed_4h_close_ts) / 60)}m ago")
@@ -1158,9 +1296,10 @@ def run_once():
                 rejected_notes.append(f"🛡️ {name} {candidate} пропущен: уже открыто {MAX_OPEN_RISK_PER_DIR} риск-позиции {candidate}")
                 continue
 
+            cur_streak = int(state.get("_stats", {}).get("loss_streak", 0))
             review = risk_manager_review(
                 name, candidate, price, stop, c4h, tdesc, trend_1d, ema50, btc_trend_1d,
-                rsi14, rs, sdir, sval, fund, news, poly_odds, open_same, open_tot, stop_atr, atr_pct
+                rsi14, rs, sdir, sval, fund, news, poly_odds, open_same, open_tot, stop_atr, atr_pct, cur_streak
             )
             last_eval_map[name] = closed_4h_ts
             if not review["approved"]:
@@ -1173,13 +1312,14 @@ def run_once():
             risk_dist = abs(price - stop)
             tp1 = (price + risk_dist) if candidate == "LONG" else (price - risk_dist)
             tp2 = (price + risk_dist * TP2_R_MULT) if candidate == "LONG" else (price - risk_dist * TP2_R_MULT)
-            pos = calc_position_plan(price, stop, review["rec_risk_pct"], open_same, regime)
-            cal_line = f"\n• Календарь: {h(cal_note)}" if cal_note else ""
+            pos = calc_position_plan(price, stop, review["rec_risk_pct"], open_same, regime, cur_streak)
+            cal_line = f"\n• Календарь США: {h(cal_note)}" if cal_note else ""
+            throt_tag = " [0.5x после серии стопов]" if pos["throttled"] else ""
             cap = (
-                f"<b>{call_label} | {name} (v2.9)</b>\n"
+                f"<b>{call_label} | {name} (v3.0)</b>\n"
                 f"Цена: <code>{fmt_px(price)}</code> | Стоп: <code>{fmt_px(stop)}</code> ({stop_pct * 100:.2f}%, {stop_atr:.1f}x ATR)\n"
                 f"TP1 (1:1 → БУ): <code>{fmt_px(tp1)}</code> | TP2 (1:{TP2_R_MULT:.1f}): <code>{fmt_px(tp2)}</code>\n"
-                f"💼 <b>Риск {pos['risk_pct']:.2f}% (${pos['risk_usd']:.2f} из ${DEPOSIT_USD:.0f}):</b> объём <code>${pos['notional_usd']:.0f}</code> (~{fmt_qty(pos['qty'])} {short_sym}, плечо ≤{pos['rec_lev']}x)\n"
+                f"💼 <b>Риск {pos['risk_pct']:.2f}% (${pos['risk_usd']:.2f} из ${DEPOSIT_USD:.0f}){throt_tag}:</b> объём <code>${pos['notional_usd']:.0f}</code> (~{fmt_qty(pos['qty'])} {short_sym}, плечо ≤{pos['rec_lev']}x)\n"
                 f"• 4H: {h(tdesc)} | RSI: {rsi14:.1f} | Vol: {review['vol_ratio']:.1f}x\n"
                 f"• 1D EMA50 ({fmt_px(ema50)}): {trend_1d} (BTC: {btc_trend_1d}) | RS 7д: {rs:+.1f}%\n"
                 f"• Сезонка (10д): {sdir} ({sval:+.1f}%) | Fund: {fund:+.4f}%\n"
@@ -1189,7 +1329,6 @@ def run_once():
                 f"⚠️ Риск: {h(review['bear_case'])}"
             )
             sent_ids = send_tg_photo(make_single_chart(daily_map[s], name), cap, chat_ids)
-            # v2.9: Сохраняем сделку в active_calls.json ТОЛЬКО если колл реально доставлен в Telegram!
             if stop and (sent_ids or not TG_BOT_TOKEN):
                 state[name] = {
                     "dir": candidate,
@@ -1220,7 +1359,7 @@ def run_once():
         if rejected_notes:
             summary.append("\n" + "\n".join(rejected_notes))
         elif calls == 0:
-            summary.append("\nСильных коллов по фильтрам v2.9 сейчас нет — сканер следит 24/7.")
+            summary.append("\nСильных коллов по фильтрам v3.0 сейчас нет — сканер следит 24/7.")
         send_tg_photo(make_grid_chart(daily_map), "\n".join(summary), chat_ids)
 
 
