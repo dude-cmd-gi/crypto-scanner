@@ -1,8 +1,8 @@
-name: Crypto Call Scanner (24/7 v2.7)
+name: Crypto Call Scanner (24/7 v3.0)
 
 on:
   schedule:
-    - cron: "5 * * * *"
+    - cron: "11 * * * *"
     - cron: "23 5 * * *"
   workflow_dispatch:
 

@@ -1,4 +1,4 @@
-name: Run Backtest v2.7 (No-Lookahead)
+name: Run Backtest v3.0 (No-Lookahead)
 
 on:
   workflow_dispatch:
