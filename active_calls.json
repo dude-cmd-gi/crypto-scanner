@@ -68,7 +68,7 @@
     },
     "last_remind_ts": 1797353443,
     "last_pivot_ts": 1797321600,
-    "last_check_ts": 1797383767
+    "last_check_ts": 1797389116
   },
   "APTUSDT": {
     "dir": "SHORT",
@@ -85,7 +85,7 @@
     },
     "last_remind_ts": 1797279749,
     "last_pivot_ts": 1797321600,
-    "last_check_ts": 1797383767
+    "last_check_ts": 1797389116
   },
   "ADAUSDT": {
     "dir": "SHORT",
@@ -99,7 +99,7 @@
     "msg_ids": {},
     "last_remind_ts": 1797285858,
     "last_pivot_ts": 1797321600,
-    "last_check_ts": 1797383767
+    "last_check_ts": 1797389116
   },
   "_last_4h_eval": {
     "SUIUSDT": 1797336000
