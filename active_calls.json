@@ -76,7 +76,7 @@
     },
     "last_remind_ts": 1797279749,
     "last_pivot_ts": 1797379200,
-    "last_check_ts": 1797432790
+    "last_check_ts": 1797435779
   },
   "ADAUSDT": {
     "dir": "SHORT",
@@ -90,7 +90,7 @@
     "msg_ids": {},
     "last_remind_ts": 1797285858,
     "last_pivot_ts": 1797321600,
-    "last_check_ts": 1797432790
+    "last_check_ts": 1797435779
   },
   "_last_4h_eval": {
     "SUIUSDT": 1797336000,
