@@ -5,9 +5,9 @@
   },
   "_stats": {
     "wins": 1,
-    "be_wins": 1,
-    "losses": 5,
-    "net_r": -2.75,
+    "be_wins": 2,
+    "losses": 6,
+    "net_r": -3.25,
     "history": [
       {
         "ts": 1796830916,
@@ -57,43 +57,28 @@
         "dir": "SHORT",
         "out": "WIN",
         "r": 1.75
+      },
+      {
+        "ts": 1797497644,
+        "sym": "APTUSDT",
+        "dir": "SHORT",
+        "out": "BE",
+        "r": 0.5
+      },
+      {
+        "ts": 1797497650,
+        "sym": "ADAUSDT",
+        "dir": "SHORT",
+        "out": "LOSS",
+        "r": -1.0
       }
     ],
-    "loss_streak": 0
-  },
-  "APTUSDT": {
-    "dir": "SHORT",
-    "entry": 0.3335,
-    "stop": 0.3335,
-    "tp1": 0.319074,
-    "tp2": 0.297436,
-    "tp1_hit": true,
-    "risk_pct": 1.0,
-    "ts": 1797236372,
-    "msg_ids": {
-      "1203566469": 406,
-      "5708651140": 407
-    },
-    "last_remind_ts": 1797279749,
-    "last_pivot_ts": 1797480000,
-    "last_check_ts": 1797494382
-  },
-  "ADAUSDT": {
-    "dir": "SHORT",
-    "entry": 0.12,
-    "stop": 0.125725,
-    "tp1": 0.114275,
-    "tp2": 0.105686,
-    "tp1_hit": false,
-    "risk_pct": 1.0,
-    "ts": 1797279749,
-    "msg_ids": {},
-    "last_remind_ts": 1797285858,
-    "last_pivot_ts": 1797480000,
-    "last_check_ts": 1797494382
+    "loss_streak": 1
   },
   "_last_4h_eval": {
     "SUIUSDT": 1797336000,
-    "XRPUSDT": 1797408000
+    "XRPUSDT": 1797408000,
+    "APTUSDT": 1797480000,
+    "ADAUSDT": 1797480000
   }
 }
