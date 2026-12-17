@@ -75,8 +75,8 @@
       "5708651140": 407
     },
     "last_remind_ts": 1797279749,
-    "last_pivot_ts": 1797465600,
-    "last_check_ts": 1797490641
+    "last_pivot_ts": 1797480000,
+    "last_check_ts": 1797494382
   },
   "ADAUSDT": {
     "dir": "SHORT",
@@ -89,8 +89,8 @@
     "ts": 1797279749,
     "msg_ids": {},
     "last_remind_ts": 1797285858,
-    "last_pivot_ts": 1797465600,
-    "last_check_ts": 1797490641
+    "last_pivot_ts": 1797480000,
+    "last_check_ts": 1797494382
   },
   "_last_4h_eval": {
     "SUIUSDT": 1797336000,
